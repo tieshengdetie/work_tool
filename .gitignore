@@ -11,6 +11,12 @@ output/
 *.enc
 *.pem
 *.key
+worktool-config.json
+*.sqlite
+*.sqlite3
+*.db
+*.sql
+*.dump
 .DS_Store
 .tools/
 src-tauri/target/

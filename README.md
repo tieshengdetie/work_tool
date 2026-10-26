@@ -48,6 +48,8 @@ npm run pack
 
 Windows 安装包：`npm run dist:win`。macOS 上执行 `npm run dist:mac` 生成 DMG。产物位于 `src-tauri/target/release/bundle/`。本机 Windows 构建不代表 macOS 已实机验证。
 
+Apple Silicon（M 系列，包括 M5）可在 GitHub Actions 手动运行 `Build macOS Apple Silicon` 工作流，生成 `aarch64-apple-darwin` 的 DMG 并从工作流 Artifacts 下载。该包未配置 Apple Developer 签名与公证，首次打开可能需要在系统设置中允许。
+
 Windows 测试安装包使用 `npm run dist:win:debug`，产物位于 `src-tauri/target/debug/bundle/nsis/`。打包工具缓存在 `src-tauri/target/.tauri/`，不进入仓库。打包前退出运行中的 WorkTool，避免可执行文件被占用。
 
 Windows 的正式版和测试版均使用图形程序入口，启动时不附带命令行窗口。关闭主面板后悬浮按钮和托盘继续运行，通过托盘菜单「退出桌面工具」结束应用。
