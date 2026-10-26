@@ -1,0 +1,162 @@
+import { describe, expect, it } from 'vitest'
+import { boxPercent, defaultImageKind, extractStudentParams, imageFor, normalizeStudentImages, tokenIdentity } from '../src/renderer/src/student-images'
+
+const payload = {
+  code: 10000, data: {
+    student_urls: [1, 2].map(index => ({
+      index, url: `https://images.example/student-${index}.jpg`,
+      merged_image_url: `https://images.example/merged-${index}.jpg`,
+      draw_ocr_image: `https://images.example/ocr-${index}.jpg`,
+      correct_url: `https://images.example/correct-${index}.jpg`,
+      image_size: { width: 2480, height: 3507 },
+    })),
+    question_answer_infos: [
+      { card_index: 1, question_id: '411535918003773', exist_spread_page: [1, 2], question_location: { question_location: [{ x: 96, y: 2150, width: 2150, height: 1149 }] } },
+      { card_index: 2, question_id: '411535918003773', exist_spread_page: [1, 2], question_location: { question_location: [{ x: 216, y: 143, width: 2187, height: 1423 }] } },
+      { card_index: 2, question_id: '411535218003719', question_location: { question_location: [{ x: 212, y: 1573, width: 2256, height: 1919 }, { x: 400, y: 2800, width: 20, height: 40 }] } },
+    ],
+  },
+}
+
+describe('学生作答图查询', () => {
+  it('从嵌套 JSON、日志、URL 和转义文本提取原始编号', () => {
+    for (const text of [
+      '{"request":{"scan_req_id":18446744073709551615,"homework_id":111014}}',
+      'scan_req_id=18446744073709551615 homework_id=111014',
+      'https://example.test/?scan_req_id=18446744073709551615&homework_id=111014&mode=9',
+      '{\\"scan_req_id\\":\\"18446744073709551615\\",\\"homework_id\\":111014}',
+      '%7B%22scan_req_id%22%3A18446744073709551615%2C%22homework_id%22%3A111014%7D',
+    ]) expect(extractStudentParams(text)).toEqual({ scanReqId: '18446744073709551615', homeworkId: '111014', error: '' })
+  })
+  it('不静默选择多个不同编号，不把缺失或非法参数当成成功', () => {
+    expect(extractStudentParams('scan_req_id=1 scan_req_id=2 homework_id=3').error).toContain('多个')
+    expect(extractStudentParams('scan_req_id=1 scan_req_id=1 homework_id=3').error).toBe('')
+    expect(extractStudentParams('homework_id=3').scanReqId).toBe('')
+    expect(extractStudentParams('scan_req_id=12abc homework_id=3').scanReqId).toBe('')
+  })
+  it('按每条记录的 card_index 分配跨页题目，不按 exist_spread_page 重复画框', () => {
+    const data = normalizeStudentImages(payload)
+    expect(data.pages).toHaveLength(2)
+    expect(data.boxes.filter(box => box.page === 1)).toHaveLength(1)
+    expect(data.boxes.filter(box => box.page === 2)).toHaveLength(3)
+    expect(data.boxes[1].questionId).toBe(data.boxes[0].questionId)
+    expect(data.boxes[1].y).toBe(143)
+  })
+  it('从 0 和从 1 开始的图片、题框及答题框映射到相同的正反页', () => {
+    const fixture = (base: number, blankBase = base) => ({ code: 10000, data: {
+      student_urls: payload.data.student_urls.map((page, i) => ({ ...page, index: i + base, origin_index: i })),
+      question_answer_infos: [0, 1].map(i => ({
+        card_index: i + base, question_id: String(i + 100), question_location: {
+          question_location: [{ x: 100, y: 200 + i * 100, width: 300, height: 400 }],
+          blanks_location: [{ x: 120, y: 230, width: 100, height: 50, page_num: i + blankBase, blank_index: 1 }],
+        },
+      })),
+    } })
+    const expected = normalizeStudentImages(fixture(1))
+    expect(expected.pages.map(page => page.index)).toEqual([1, 2])
+    expect(expected.boxes.map(box => box.page)).toEqual([1, 2])
+    expect(expected.answerBoxes.map(box => box.page)).toEqual([1, 2])
+    expect(normalizeStudentImages(fixture(0))).toEqual(expected)
+    expect(normalizeStudentImages(fixture(0, 1))).toEqual(expected)
+    const independent = fixture(1)
+    independent.data.student_urls.forEach((page, i) => { page.index = i })
+    expect(normalizeStudentImages(independent)).toEqual(expected)
+  })
+  it('card_index=0 对应第一面，缺失 page_num 时答题框沿用转换后的题目页码', () => {
+    const response = { code: 10000, data: {
+      student_urls: payload.data.student_urls,
+      question_answer_infos: [0, 1].map(card_index => ({
+        card_index, question_id: '123', question_location: {
+          question_location: [{ x: 10, y: 20, width: 30, height: 40 }],
+          blanks_location: [{ x: 10, y: 20, width: 15, height: 10, blank_index: card_index + 1 }],
+        },
+      })),
+    } }
+    const data = normalizeStudentImages(response)
+    expect(data.boxes.map(box => box.page)).toEqual([1, 2])
+    expect(data.answerBoxes.map(box => box.page)).toEqual([1, 2])
+  })
+  it('仅第二面有题目时，使用图片 index=0 判断 card_index=1 属于第二面', () => {
+    const response = { code: 10000, data: {
+      student_urls: payload.data.student_urls.map((page, i) => ({ ...page, index: i })),
+      question_answer_infos: [{ card_index: 1, question_id: '123', question_location: {
+        question_location: [{ x: 10, y: 20, width: 30, height: 40 }],
+        blanks_location: [{ x: 10, y: 20, width: 15, height: 10 }],
+      } }],
+    } }
+    const data = normalizeStudentImages(response)
+    expect(data.pages.map(page => page.index)).toEqual([1, 2])
+    expect(data.boxes.map(box => box.page)).toEqual([2])
+    expect(data.answerBoxes.map(box => box.page)).toEqual([2])
+  })
+  it('从 0 开始时不把缺失或非法 card_index 当成第一页', () => {
+    const response = { code: 10000, data: {
+      student_urls: [{ index: 0 }],
+      question_answer_infos: [undefined, null, -1, 0.5, 0].map(card_index => ({
+        card_index, question_id: '123', question_location: {
+          question_location: [{ x: 1, y: 2, width: 3, height: 4 }],
+          blanks_location: [{ x: 1, y: 2, width: 3, height: 4 }],
+        },
+      })),
+    } }
+    const data = normalizeStudentImages(response)
+    expect(data.boxes).toHaveLength(1)
+    expect(data.answerBoxes).toHaveLength(1)
+    expect(data.boxes[0].page).toBe(1)
+  })
+  it('默认显示合成图，各种图片不混用，没有批改图时使用题目框图', () => {
+    const page = normalizeStudentImages(payload).pages[0]
+    expect(defaultImageKind(page)).toBe('merged')
+    expect(imageFor(page, 'merged')).toContain('merged-1')
+    expect(imageFor(page, 'questions')).toContain('correct-1')
+    expect(imageFor(page, 'ocr')).toContain('ocr-1')
+    expect(defaultImageKind({ ...page, mergedUrl: '' })).toBe('questions')
+    expect(defaultImageKind({ ...page, mergedUrl: '', correctUrl: '' })).toBe('ocr')
+  })
+  it('答题框优先按 page_num 分页，缺省回退 card_index，去除跨页重复坐标', () => {
+    const blank = { x: 792, y: 546, width: 186, height: 54, page_num: 1, blank_index: 1 }
+    const second = { x: 236, y: 216, width: 102, height: 109, page_num: 2, blank_index: 1 }
+    const response = { code: 10000, data: { student_urls: payload.data.student_urls, question_answer_infos: [
+      { question_id: '123', card_index: 1, question_location: { question_location: [], blanks_location: [blank, second] } },
+      { question_id: '123', card_index: 2, question_location: { blanks_location: [blank, second, { x: 310, y: 454, width: 122, height: 121, blank_index: 2 }] } },
+    ] } }
+    const data = normalizeStudentImages(response)
+    expect(data.answerBoxes).toHaveLength(3)
+    expect(data.answerBoxes.filter(box => box.page === 1)).toHaveLength(1)
+    expect(data.answerBoxes.filter(box => box.page === 2)).toHaveLength(2)
+    expect(data.answerBoxes[2]).toMatchObject({ questionId: '123', page: 2, blankIndex: 2, x: 310 })
+    expect(boxPercent(data.answerBoxes[0], 2480, 3507).left).toBe(`${792 / 2480 * 100}%`)
+  })
+  it('答题框允许为空，过滤无效尺寸、缺失坐标和无效页码', () => {
+    const rect = { x: 1, y: 2, width: 3, height: 4 }
+    const response = { code: 10000, data: { student_urls: [], question_answer_infos: [
+      { question_id: '1', card_index: 1, question_location: { blanks_location: null } },
+      { question_id: '2', card_index: 1, question_location: { blanks_location: [
+        { ...rect, x: undefined }, { ...rect, width: 0 }, { ...rect, height: Infinity },
+        { ...rect, y: -1 }, { ...rect, page_num: -1 }, { ...rect, page_num: 1.5 }, rect,
+      ] } },
+    ] } }
+    expect(normalizeStudentImages(response).answerBoxes).toEqual([{ questionId: '2', page: 1, ...rect, blankIndex: null }])
+  })
+  it('坐标按原始尺寸归一化，缩放不会改变百分比定位', () => {
+    expect(boxPercent({ questionId: '1', page: 1, x: 248, y: 350.7, width: 1240, height: 1753.5 }, 2480, 3507))
+      .toEqual({ left: '10%', top: '10%', width: '50%', height: '50%' })
+    expect(boxPercent(normalizeStudentImages(payload).boxes[0], 0, 0)).toEqual({ display: 'none' })
+  })
+  it('处理空结果、业务错误、缺失字段、无效框和非 HTTP 图片地址', () => {
+    expect(normalizeStudentImages({ code: 10000, data: { student_urls: [] } }).pages).toEqual([])
+    expect(() => normalizeStudentImages({ code: 401, msg: '认证过期' })).toThrow('认证过期')
+    expect(() => normalizeStudentImages({ code: 10000, data: {} })).toThrow('student_urls')
+    const data = normalizeStudentImages({ code: 10000, data: {
+      student_urls: [{ url: 'javascript:alert(1)' }],
+      question_answer_infos: [{ question_id: '1', card_index: 1, question_location: { question_location: [{ x: 1, y: 1, width: -2, height: 100 }] } }],
+    } })
+    expect(data.pages[0].url).toBe('')
+    expect(data.boxes).toEqual([])
+  })
+  it('从令牌识别用户信息，但不要求任意输入都能解码', () => {
+    const token = `header.${Buffer.from(JSON.stringify({ user_id: '3508731541583064', user_type: '100' })).toString('base64url')}.signature`
+    expect(tokenIdentity(token)).toEqual({ userId: '3508731541583064', userType: '100' })
+    expect(tokenIdentity('invalid')).toBeNull()
+  })
+})

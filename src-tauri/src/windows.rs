@@ -1,0 +1,527 @@
+use crate::{
+    commands::settings_only,
+    floating::{self, Rect, Screen},
+    models::{assert_plugin, AppResult, LocalPreferences, Position},
+    AppContext,
+};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Mutex,
+};
+use tauri::{
+    image::Image,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+struct DragSession {
+    id: u64,
+    cursor: PhysicalPosition<f64>,
+    anchor: (f64, f64),
+    screens: Vec<Screen>,
+    moved: bool,
+}
+#[derive(Default)]
+struct WindowState {
+    drag: Mutex<Option<DragSession>>,
+    suppress_click: AtomicBool,
+    snap_generation: AtomicU64,
+    screen: Mutex<Option<(i32, i32)>>,
+}
+
+fn build(
+    app: &AppHandle,
+    label: &str,
+    query: &str,
+    floating: bool,
+) -> tauri::Result<WebviewWindow> {
+    let launcher = label == "launcher";
+    let origin = if cfg!(dev) {
+        "http://127.0.0.1:1420"
+    } else if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+    WebviewWindowBuilder::new(
+        app,
+        label,
+        WebviewUrl::App(format!("index.html?{query}").into()),
+    )
+    .title("桌面工具")
+    .inner_size(
+        if floating {
+            64.0
+        } else if launcher {
+            796.0
+        } else {
+            1080.0
+        },
+        if floating {
+            64.0
+        } else if launcher {
+            416.0
+        } else {
+            740.0
+        },
+    )
+    .min_inner_size(
+        if floating {
+            64.0
+        } else if launcher {
+            480.0
+        } else {
+            820.0
+        },
+        if floating {
+            64.0
+        } else if launcher {
+            320.0
+        } else {
+            580.0
+        },
+    )
+    .decorations(!floating && !launcher)
+    .transparent(floating || launcher)
+    .always_on_top(floating || launcher)
+    .skip_taskbar(floating || launcher)
+    .resizable(!floating && !launcher)
+    .maximizable(!floating && !launcher)
+    .shadow(!floating)
+    .focused(!floating)
+    .visible(false)
+    .visible_on_all_workspaces(floating)
+    .on_navigation(move |url| url.as_str().starts_with(&format!("{origin}/")))
+    .build()
+}
+pub fn show_panel(app: &AppHandle, page: Option<&str>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = ensure_visible(&window);
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        if let Some(page) = page {
+            let _ = window.emit("app:navigate", page);
+        }
+    }
+}
+pub fn show_launcher(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("launcher") else {
+        return;
+    };
+    if let Some(floating) = app.get_webview_window("floating") {
+        if let (Ok(position), Ok(size), Ok(Some(monitor))) = (
+            floating.outer_position(),
+            floating.outer_size(),
+            floating.current_monitor(),
+        ) {
+            let area = monitor.work_area();
+            let scale = monitor.scale_factor();
+            let logical_width = 796.0_f64.min(area.size.width as f64 / scale);
+            let logical_height = 416.0_f64.min(area.size.height as f64 / scale);
+            let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
+            // Include Windows' invisible frame and account for a popup currently
+            // on a monitor with a different scale factor.
+            let current_scale = window.scale_factor().unwrap_or(scale);
+            let outer = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
+                (logical_width * current_scale).round() as u32,
+                (logical_height * current_scale).round() as u32,
+            ));
+            let width = (outer.width as f64 / current_scale * scale).round() as u32;
+            let height = (outer.height as f64 / current_scale * scale).round() as u32;
+            let gap = (10.0 * scale).round() as i32;
+            let x = if position.x + (size.width / 2) as i32
+                > area.position.x + (area.size.width / 2) as i32
+            {
+                position.x - width as i32 - gap
+            } else {
+                position.x + size.width as i32 + gap
+            };
+            let x = x.clamp(
+                area.position.x,
+                area.position.x + area.size.width.saturating_sub(width) as i32,
+            );
+            let y = (position.y - (height / 2) as i32).clamp(
+                area.position.y,
+                area.position.y + area.size.height.saturating_sub(height) as i32,
+            );
+            let _ = window.set_position(PhysicalPosition::new(x, y));
+        }
+    }
+    let _ = ensure_visible(&window);
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    let _ = window.emit("launcher:shown", ());
+}
+fn ensure_visible(window: &WebviewWindow) -> tauri::Result<()> {
+    let position = window.outer_position()?;
+    let size = window.outer_size()?;
+    let monitors = window.available_monitors()?;
+    let visible = monitors.iter().any(|monitor| {
+        let area = monitor.work_area();
+        position.x + size.width as i32 > area.position.x + 80
+            && position.x < area.position.x + area.size.width as i32 - 80
+            && position.y + size.height as i32 > area.position.y + 80
+            && position.y < area.position.y + area.size.height as i32 - 80
+    });
+    if !visible {
+        window.center()?;
+    }
+    Ok(())
+}
+pub fn register_shortcut(app: &AppHandle, shortcut: &str) -> AppResult<()> {
+    app.global_shortcut()
+        .on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                if let Some(window) = app.get_webview_window("launcher") {
+                    if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
+                    {
+                        let _ = window.hide();
+                    } else {
+                        show_launcher(app);
+                    }
+                }
+            }
+        })
+        .map_err(|_error| {
+            #[cfg(debug_assertions)]
+            eprintln!("快捷键注册失败: {_error}");
+            "快捷键无效或已被其他应用占用，请换一个组合".into()
+        })
+}
+pub fn setup(
+    app: &tauri::App,
+    preferences: &LocalPreferences,
+) -> Result<(), Box<dyn std::error::Error>> {
+    app.manage(WindowState::default());
+    let main = build(app.handle(), "main", "view=panel&page=settings", false)?;
+    main.center()?;
+    build(app.handle(), "launcher", "view=launcher", false)?;
+    let floating = build(app.handle(), "floating", "view=floating", true)?;
+    // Windows applies its captioned minimum width during initial creation, before
+    // the borderless window's constraints are ready. Reapply our actual size.
+    floating.set_size(LogicalSize::new(64.0, 64.0))?;
+    if let Some(position) = &preferences.position {
+        floating.set_position(PhysicalPosition::new(position.x, position.y))?;
+    } else if let Some(monitor) = floating.primary_monitor()? {
+        let area = monitor.work_area();
+        let size = floating.outer_size()?;
+        floating.set_position(PhysicalPosition::new(
+            area.position.x + area.size.width as i32 - size.width as i32,
+            area.position.y + (area.size.height as f64 * 0.6) as i32,
+        ))?;
+    }
+    let _ = snap(app.handle());
+    if preferences.floating {
+        floating.show()?;
+    }
+    show_launcher(app.handle());
+    let open = MenuItem::with_id(app, "open", "打开应用列表", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "管理中心", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出桌面工具", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
+    let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+    TrayIconBuilder::new()
+        .icon(icon)
+        .tooltip("桌面工具")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "open" => show_launcher(app),
+            "settings" => show_panel(app, Some("settings")),
+            "quit" => {
+                app.state::<AppContext>()
+                    .quitting
+                    .store(true, Ordering::Relaxed);
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if matches!(
+                event,
+                TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    button_state: MouseButtonState::Up,
+                    ..
+                }
+            ) {
+                show_launcher(tray.app_handle());
+            }
+        })
+        .build(app)?;
+    // 即使快捷键注册失败，应用和设置页仍应可用。
+    if register_shortcut(app.handle(), &preferences.shortcut).is_err() {
+        let handle = app.handle().clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let _ = handle.emit("app:notice", "快捷键未注册，请到本机偏好中修改");
+        });
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn open_plugin(app: AppHandle, window: WebviewWindow, id: String) -> AppResult<()> {
+    settings_only(&window)?;
+    assert_plugin(&id)?;
+    let label = format!("plugin-{id}");
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.unminimize();
+        existing.show().map_err(|_| "无法显示工具窗口")?;
+        existing.set_focus().map_err(|_| "无法激活工具窗口")?;
+        let _ = existing.emit("plugin:activated", &id);
+    } else {
+        let plugin = build(&app, &label, &format!("view=plugin&plugin={id}"), false)
+            .map_err(|_| "无法创建工具窗口")?;
+        plugin.center().map_err(|_| "无法定位工具窗口")?;
+        plugin.show().map_err(|_| "无法显示工具窗口")?;
+    }
+    Ok(())
+}
+#[tauri::command]
+pub async fn hide_window(window: WebviewWindow) -> AppResult<()> {
+    window.hide().map_err(|_| "无法隐藏当前窗口".into())
+}
+#[tauri::command]
+pub async fn toggle_panel(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "floating" {
+        return Err("不允许的窗口操作".into());
+    }
+    if app
+        .state::<WindowState>()
+        .suppress_click
+        .swap(false, Ordering::Relaxed)
+    {
+        return Ok(());
+    }
+    show_launcher(&app);
+    Ok(())
+}
+#[tauri::command]
+pub async fn launch_application(
+    app: AppHandle,
+    window: WebviewWindow,
+    id: String,
+) -> AppResult<()> {
+    if window.label() != "launcher" {
+        return Err("请从应用列表打开应用".into());
+    }
+    let page = if id == "management" {
+        "settings".to_owned()
+    } else {
+        assert_plugin(&id)?;
+        format!("plugin:{id}")
+    };
+    window.hide().map_err(|_| "无法收起应用列表")?;
+    show_panel(&app, Some(&page));
+    Ok(())
+}
+fn screens(window: &WebviewWindow) -> tauri::Result<Vec<Screen>> {
+    Ok(window
+        .available_monitors()?
+        .iter()
+        .map(|m| {
+            let area = m.work_area();
+            Screen {
+                bounds: Rect {
+                    x: m.position().x,
+                    y: m.position().y,
+                    width: m.size().width,
+                    height: m.size().height,
+                },
+                work: Rect {
+                    x: area.position.x,
+                    y: area.position.y,
+                    width: area.size.width,
+                    height: area.size.height,
+                },
+                scale: m.scale_factor(),
+            }
+        })
+        .collect())
+}
+
+// The caller holds the drag lock, so an old tick cannot undo the final snap.
+fn move_drag(
+    window: &WebviewWindow,
+    state: &WindowState,
+    session: &mut DragSession,
+) -> tauri::Result<()> {
+    let cursor = window.cursor_position()?;
+    if (cursor.x - session.cursor.x).hypot(cursor.y - session.cursor.y) > 5.0 {
+        session.moved = true;
+    }
+    if session.moved {
+        if let Some(index) = floating::cursor_screen(&session.screens, cursor.x, cursor.y) {
+            let screen = session.screens[index];
+            *state.screen.lock().unwrap() = Some(screen.key());
+            let (x, y) = floating::drag_position(screen, (cursor.x, cursor.y), session.anchor);
+            window.set_position(PhysicalPosition::new(x, y))?;
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn drag_start(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "floating" {
+        return Err("不允许的窗口操作".into());
+    }
+    let cursor = window.cursor_position().map_err(|_| "无法读取鼠标位置")?;
+    let origin = window.outer_position().map_err(|_| "无法读取窗口位置")?;
+    let size = window.outer_size().map_err(|_| "无法读取窗口大小")?;
+    let screens = screens(&window).map_err(|_| "无法读取显示器信息")?;
+    let state = app.state::<WindowState>();
+    let id = {
+        let mut drag = state.drag.lock().unwrap();
+        if drag.is_some() {
+            return Ok(());
+        }
+        let id = state.snap_generation.fetch_add(1, Ordering::Relaxed) + 1;
+        *drag = Some(DragSession {
+            id,
+            cursor,
+            screens,
+            anchor: (
+                ((cursor.x - origin.x as f64) / size.width.max(1) as f64).clamp(0.0, 1.0),
+                ((cursor.y - origin.y as f64) / size.height.max(1) as f64).clamp(0.0, 1.0),
+            ),
+            moved: false,
+        });
+        id
+    };
+    state.suppress_click.store(false, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(16));
+            let state = app.state::<WindowState>();
+            let mut drag = state.drag.lock().unwrap();
+            let Some(session) = drag.as_mut().filter(|s| s.id == id) else {
+                break;
+            };
+            if started.elapsed().as_secs() > 30 || move_drag(&window, &state, session).is_err() {
+                state.suppress_click.store(session.moved, Ordering::Relaxed);
+                *drag = None;
+                drop(drag);
+                queue_snap(&app);
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+#[tauri::command]
+pub async fn drag_end(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "floating" {
+        return Err("不允许的窗口操作".into());
+    }
+    let position = {
+        let state = app.state::<WindowState>();
+        let mut drag = state.drag.lock().unwrap();
+        let Some(mut session) = drag.take() else {
+            return Ok(());
+        };
+        // Sample release too, including a drag shorter than one polling interval.
+        if let Ok(current) = screens(&window) {
+            session.screens = current;
+        }
+        let _ = move_drag(&window, &state, &mut session);
+        state.suppress_click.store(session.moved, Ordering::Relaxed);
+        snap_locked(&app, &state).map_err(|_| "无法调整悬浮按钮位置")?
+    };
+    let context = app.state::<AppContext>();
+    let mut local = context.local.lock().await;
+    let mut preferences = local.preferences();
+    preferences.position = Some(position);
+    local.set_preferences(preferences)
+}
+fn snap(app: &AppHandle) -> tauri::Result<Position> {
+    let state = app.state::<WindowState>();
+    let drag = state.drag.lock().unwrap();
+    if drag.is_some() {
+        let position = app
+            .get_webview_window("floating")
+            .expect("floating window exists")
+            .outer_position()?;
+        return Ok(Position {
+            x: position.x,
+            y: position.y,
+        });
+    }
+    snap_locked(app, &state)
+}
+fn snap_locked(app: &AppHandle, state: &WindowState) -> tauri::Result<Position> {
+    let window = app
+        .get_webview_window("floating")
+        .expect("floating window exists");
+    let position = window.outer_position()?;
+    let size = window.outer_size()?;
+    let screens = screens(&window)?;
+    let preferred = *state.screen.lock().unwrap();
+    let Some(index) = floating::window_screen(
+        &screens,
+        Rect {
+            x: position.x,
+            y: position.y,
+            width: size.width,
+            height: size.height,
+        },
+        preferred,
+    ) else {
+        return Ok(Position {
+            x: position.x,
+            y: position.y,
+        });
+    };
+    let screen = screens[index];
+    *state.screen.lock().unwrap() = Some(screen.key());
+    let (x, y) = floating::snap_position(screen, position.x, position.y);
+    if position.x != x || position.y != y {
+        window.set_position(PhysicalPosition::new(x, y))?;
+    }
+    Ok(Position { x, y })
+}
+pub fn queue_snap(app: &AppHandle) {
+    let state = app.state::<WindowState>();
+    // set_position can dispatch window events while its caller holds the lock.
+    // The UI thread must never wait for that caller.
+    let Ok(drag) = state.drag.try_lock() else {
+        return;
+    };
+    if drag.is_some() {
+        return;
+    }
+    drop(drag);
+    let generation = state.snap_generation.fetch_add(1, Ordering::Relaxed) + 1;
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let position = {
+            let state = app.state::<WindowState>();
+            let drag = state.drag.lock().unwrap();
+            if state.snap_generation.load(Ordering::Relaxed) != generation || drag.is_some() {
+                return;
+            }
+            snap_locked(&app, &state)
+        };
+        if let Ok(position) = position {
+            let context = app.state::<AppContext>();
+            let mut local = context.local.lock().await;
+            let old = local.preferences();
+            if old
+                .position
+                .as_ref()
+                .is_none_or(|p| p.x != position.x || p.y != position.y)
+            {
+                let mut next = old;
+                next.position = Some(position);
+                let _ = local.set_preferences(next);
+            }
+        }
+    });
+}

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop",
+  "description": "本地内置界面只通过受控的 Rust 命令访问系统和数据库",
+  "windows": ["main", "launcher", "floating", "plugin-*"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "clipboard-manager:allow-read-text"]
+}
