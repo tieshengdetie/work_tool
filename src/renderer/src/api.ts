@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { AppState, DesktopAPI, Result } from '../../shared/types'
 
 export const initialState: AppState = {
-  version: '0.1.22', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
+  version: '0.1.26', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
   database: null, pluginDatabases: {}, storedConnections: [], status: { connected: false, message: '尚未配置应用数据库' }
 }
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<Result<T>> {
@@ -34,7 +34,7 @@ export const desktop: DesktopAPI = {
   pluginSet: (id, key, value) => call('plugin_set', { id, key, value }),
   pluginQuery: (id, sql) => call('plugin_query', { id, sql }),
   pluginConnection: (id, environment = 'test') => call('plugin_connection', { id, environment }),
-  questionQuery: (questionId, scanReqId, target, environment = 'test') => call('question_query', { questionId, scanReqId, target, environment }),
+  questionQuery: (questionId, scanReqId, target, environment = 'test', method = 'api') => call('question_query', { questionId, scanReqId, target, environment, method }),
   studentApiProfile: (environment = 'test') => call('student_api_profile', { environment }),
   saveStudentApi: (input, environment = 'test') => call('save_student_api', { input, environment }),
   studentImageQuery: (scanReqId, homeworkId, environment = 'test') => call('student_image_query', { scanReqId, homeworkId, environment }),

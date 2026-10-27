@@ -13,6 +13,7 @@ export interface HistoryItem { id: number; pluginId: string; action: string; cre
 export interface SharedState { favorites: string[]; history: HistoryItem[] }
 export interface LauncherState { connected: boolean; favorites: string[]; recent: string[] }
 export type QuestionQueryTarget = 'processed' | 'judge' | 'both'
+export type QuestionQueryMethod = 'api' | 'database'
 export type QueryEnvironment = 'test' | 'production'
 export interface PluginConnection { profile: DatabaseProfile | null; configured: boolean; connected: boolean }
 export interface QuestionLookup { questionId: string; scanReqId: string | null; processed: Record<string, unknown>[]; judge: Record<string, unknown>[] }
@@ -43,7 +44,7 @@ export interface DesktopAPI {
   pluginSet(id: string, key: string, value: unknown): Promise<Result<void>>
   pluginQuery(id: string, sql: string): Promise<Result<Record<string, unknown>[]>>
   pluginConnection(id: string, environment?: QueryEnvironment): Promise<Result<PluginConnection>>
-  questionQuery(questionId: string, scanReqId?: string, target?: QuestionQueryTarget, environment?: QueryEnvironment): Promise<Result<QuestionLookup>>
+  questionQuery(questionId: string, scanReqId?: string, target?: QuestionQueryTarget, environment?: QueryEnvironment, method?: QuestionQueryMethod): Promise<Result<QuestionLookup>>
   studentApiProfile(environment?: QueryEnvironment): Promise<Result<StudentApiProfile>>
   saveStudentApi(input: StudentApiInput, environment?: QueryEnvironment): Promise<Result<void>>
   studentImageQuery(scanReqId: string, homeworkId: string, environment?: QueryEnvironment): Promise<Result<unknown>>

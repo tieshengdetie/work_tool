@@ -106,7 +106,7 @@ src-tauri/capabilities/         最小前端能力配置
 
 第三方查询仅支持一条可解析的 SELECT、受限内置函数和只读事务；禁止写入、文件、变量、注释和锁操作。单次查询最多 200 行、结果最多 1 MB，配置执行超时。SQL 检查用于减少误操作，数据库只读账号仍是权限边界。本版不是第三方不可信插件沙箱，不支持安装外部插件包。
 
-「题目数据查询」会从系统剪贴板识别 `question_id` / `questionId` 和 `scan_req_id` / `scanReqId`。只有 question_id 时只查询 `processed_data`；只有在两个编号都填写后才查询 `judge_req_resps`。插件设置中的外部数据库只用于这两张表的只读查询。
+「题目数据查询」会从系统剪贴板识别 `question_id` / `questionId` 和 `scan_req_id` / `scanReqId`。默认通过题目数据接口 `POST /dream-qwen/v1/recognize/GetStudentSingleQuestionData` 查询，测试环境地址为 `https://api.ebag-test.readboy.com/dream-qwen/v1/recognize/GetStudentSingleQuestionData`，正式环境地址去掉 `-test`。接口返回的 `processed_data` 和 `judge_req_resps` 会分别显示；只有 question_id 时只查询预处理数据，填写两个编号时同时查询两类数据。接口返回的 `RequestJson` / `ResponseJson` 会自动解包为 JSON，`CreateTime` / `UpdateTime` 会直接显示时间字符串。查询页保留“数据库查询”方式，可切换到原有外部 MySQL 只读查询。
 
 悬停 JSON 单元格可预览内容，预览支持行号、语法颜色和对象／数组折叠。点击行号右侧的箭头或所在行号区域展开／折叠节点，后续行号保留完整展开时的位置。长文本自动换行，标题和复制按钮固定在预览顶部；拖动右下角可调整预览大小。「复制 JSON」始终复制完整内容，不受折叠影响。
 
@@ -121,6 +121,8 @@ src-tauri/capabilities/         最小前端能力配置
 查询后可以切换第一面、第二面，默认以 50% 显示有批改结果的 `merged_image_url`，也可查看 OCR 图片（`draw_ocr_image`）和题目框图；无批改结果图时优先显示题目框图。题目框使用每页 `correct_url` 作为底图，以 `question_answer_infos.card_index` 匹配 `student_urls.index`，使用 `question_location.question_location` 中的矩形和 `image_size` 做比例定位；跨页题目的每页坐标分别绘制。点击题框右上角的题目编号会切换到题目数据查询 Tab，携带该题目编号与生成这批图片时的扫描编号，自动查询处理数据和判题结果；旁边的复制图标仍可复制编号。图片支持缩放、双击放大和全屏查看，切换正反面时恢复默认 50%。
 
 图片和题目页码兼容 `0、1` 与 `1、2` 两种格式。根据整份响应中的 `student_urls.index` 和 `card_index` 判断起始值后，统一对应界面上的第一面、第二面，`0` 不再当成缺省值。答题框的 `page_num` 单独判断是否从 `0` 开始，兼容 `card_index` 从 `0` 开始但 `page_num` 从 `1` 开始的响应；缺少 `page_num` 时沿用转换后的题目页码。
+
+大小题结构同时读取 `child_info[].location.blanks_location`，将子题作答框叠加到题目框图并显示 `blank_index`。子题框关联所属父题编号，优先使用框的 `page_num`，其次使用子题 `card_index`，缺省时继承父题页码；与父题或其他子题完全重复的作答框只绘制一次。子题框与父题框重合时使用内侧蓝色虚线和编号显示，避免被红色父题框遮住。
 
 数据库表结构升级使用版本表与数据库命名锁，避免 Windows / Mac 同时初始化。MySQL DDL 不支持完整事务回滚，迁移使用可重入建表，失败后修复权限并重新启用连接。
 

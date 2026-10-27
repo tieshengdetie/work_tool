@@ -46,7 +46,7 @@ describe('Tauri 界面桥接', () => {
   it('题目查询会把目标数据表传给 Rust', async () => {
     mocks.invoke.mockResolvedValue({ questionId: '1', scanReqId: '2', processed: [], judge: [] })
     await desktop.questionQuery('1', '2', 'judge')
-    expect(mocks.invoke).toHaveBeenCalledWith('question_query', { questionId: '1', scanReqId: '2', target: 'judge', environment: 'test' })
+    expect(mocks.invoke).toHaveBeenCalledWith('question_query', { questionId: '1', scanReqId: '2', target: 'judge', environment: 'test', method: 'api' })
   })
   it('图片查询只把动态编号传给 Rust，不从页面传入请求地址或令牌', async () => {
     mocks.invoke.mockResolvedValue({ code: 10000, data: {} })
@@ -63,10 +63,15 @@ describe('Tauri 界面桥接', () => {
     await desktop.studentImageQuery('2', '3', 'production')
     expect(mocks.invoke.mock.calls).toEqual([
       ['plugin_connection', { id: 'question-lookup', environment: 'production' }],
-      ['question_query', { questionId: '1', scanReqId: '2', target: 'both', environment: 'production' }],
+      ['question_query', { questionId: '1', scanReqId: '2', target: 'both', environment: 'production', method: 'api' }],
       ['student_api_profile', { environment: 'production' }],
       ['save_student_api', { input, environment: 'production' }],
       ['student_image_query', { scanReqId: '2', homeworkId: '3', environment: 'production' }],
     ])
+  })
+  it('题目查询可切换到旧数据库方式', async () => {
+    mocks.invoke.mockResolvedValue({ questionId: '1', scanReqId: null, processed: [], judge: [] })
+    await desktop.questionQuery('1', undefined, 'processed', 'test', 'database')
+    expect(mocks.invoke).toHaveBeenCalledWith('question_query', { questionId: '1', scanReqId: undefined, target: 'processed', environment: 'test', method: 'database' })
   })
 })

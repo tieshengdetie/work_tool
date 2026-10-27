@@ -24,6 +24,10 @@ const modes: { id: AnswerImageKind; name: string }[] = [
 const source = computed(() => imageFor(props.page, kind.value))
 const activeBoxes = computed(() => props.boxes.filter(box => box.page === props.page.index))
 const activeAnswerBoxes = computed(() => props.answerBoxes.filter(box => box.page === props.page.index))
+function overlapsQuestion(box: AnswerBox): boolean {
+  return activeBoxes.value.some(question => question.x === box.x && question.y === box.y
+    && question.width === box.width && question.height === box.height)
+}
 const dimensions = computed(() => ({ width: props.page.width || natural.value.width, height: props.page.height || natural.value.height }))
 const imageWidth = computed(() => Math.max(100, stageWidth.value - 64) * zoom.value)
 watch(() => props.page, () => { zoom.value = 0.5; if (stage.value) stage.value.scrollTo(0, 0) })
@@ -81,7 +85,7 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
         <div class="answer-sheet" :class="{ pending: !loaded }" :style="{ width: `${imageWidth}px` }">
           <img :key="source" :src="source" :alt="`第 ${page.index} 面${modes.find(mode => mode.id === kind)?.name}`" draggable="false" referrerpolicy="no-referrer" @load="imageLoaded" @error="failed = true" @dblclick="zoom = zoom > 0.5 ? 0.5 : 1" />
           <div v-if="loaded && kind === 'questions' && showAnswerBoxes" class="question-overlay answer-overlay">
-            <div v-for="(box, index) in activeAnswerBoxes" :key="`${box.questionId}-${index}`" class="answer-box" :style="boxPercent(box, dimensions.width, dimensions.height)" :aria-label="`题目 ${box.questionId} 的答题框${box.blankIndex ?? ''}`"><span v-if="box.blankIndex !== null" class="answer-box-index">{{ box.blankIndex }}</span></div>
+            <div v-for="(box, index) in activeAnswerBoxes" :key="`${box.questionId}-${index}`" class="answer-box" :class="{ 'overlaps-question': overlapsQuestion(box) }" :style="boxPercent(box, dimensions.width, dimensions.height)" :aria-label="`题目 ${box.questionId} 的答题框${box.blankIndex ?? ''}`"><span v-if="box.blankIndex !== null" class="answer-box-index">{{ box.blankIndex }}</span></div>
           </div>
           <div v-if="loaded && kind === 'questions' && showBoxes" class="question-overlay">
             <div v-for="(box, index) in activeBoxes" :key="`${box.questionId}-${index}`" class="question-box" :style="boxPercent(box, dimensions.width, dimensions.height)">
@@ -127,14 +131,18 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
 .answer-sheet.pending { visibility: hidden; }
 .answer-sheet img { display: block; width: 100%; height: auto; cursor: zoom-in; }
 .question-overlay { position: absolute; inset: 0; pointer-events: none; }
+.answer-overlay { z-index: 1; }
 .question-box { position: absolute; border: 2px solid #d14743; background: #dd4b4405; }
 .answer-box { position: absolute; border: 2px solid #2775c6; background: #2775c60a; }
+.answer-box.overlaps-question { border-color: transparent; background: transparent; }
+.answer-box.overlaps-question::after { content: ''; position: absolute; inset: 2px; border: 2px dashed #2775c6; }
+.answer-box.overlaps-question .answer-box-index { left: 2px; top: 2px; border-radius: 3px; }
 .answer-box-index { position: absolute; left: -2px; top: -18px; display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 4px; border-radius: 3px 3px 0 0; background: #2775c6; color: #fff; font: 11px/17px Consolas, monospace; white-space: nowrap; }
 .box-options { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .box-swatch { display: inline-block; width: 12px; height: 10px; border: 2px solid; }
 .question-swatch { border-color: #d14743; }
 .answer-swatch { border-color: #2775c6; }
-.question-id { position: absolute; right: -2px; top: -24px; display: inline-flex; align-items: stretch; height: 23px; color: #fff; background: #c8423e; border-radius: 3px 3px 0 0; font: 12px Consolas, monospace; white-space: nowrap; pointer-events: auto; }
+.question-id { position: absolute; z-index: 2; right: -2px; top: -24px; display: inline-flex; align-items: stretch; height: 23px; color: #fff; background: #c8423e; border-radius: 3px 3px 0 0; font: 12px Consolas, monospace; white-space: nowrap; pointer-events: auto; }
 .question-link, .question-copy { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 2px 7px; }
 .question-copy { border-left: 1px solid #ffffff45; }
 .question-link:hover, .question-copy:hover { background: #ac322e; }

@@ -138,6 +138,53 @@ describe('学生作答图查询', () => {
     ] } }
     expect(normalizeStudentImages(response).answerBoxes).toEqual([{ questionId: '2', page: 1, ...rect, blankIndex: null }])
   })
+  it('大小题从子题 location 读取作答框，子题 id=0 关联父题，相同坐标只画一次', () => {
+    const rect = { x: 270, y: 979, width: 1377, height: 629 }
+    const blank = { ...rect, page_num: 1, blank_index: 1 }
+    const response = { code: 10000, data: {
+      student_urls: payload.data.student_urls,
+      question_answer_infos: [{ question_id: '123', card_index: 1,
+        question_location: { question_location: [rect], blanks_location: null as null | typeof blank[] },
+        child_info: [0, 1].map(question_index => ({ question_index, question_id: 0, card_index: 1,
+          location: { question_location: [rect], blanks_location: [blank] },
+        })),
+      }],
+    } }
+    const data = normalizeStudentImages(response)
+    expect(data.boxes).toEqual([{ questionId: '123', page: 1, ...rect }])
+    expect(data.answerBoxes).toEqual([{ questionId: '123', page: 1, ...rect, blankIndex: 1 }])
+    expect(boxPercent(data.answerBoxes[0], 3064, 2121).left).toBe(`${270 / 3064 * 100}%`)
+    response.data.question_answer_infos[0].question_location.blanks_location = [blank]
+    expect(normalizeStudentImages(response).answerBoxes).toEqual(data.answerBoxes)
+  })
+  it('子题沿用父题页码，也支持独立 card_index 和优先 page_num，兼容嵌套子题', () => {
+    const rect = { x: 10, y: 20, width: 30, height: 40 }
+    const data = normalizeStudentImages({ code: 10000, data: {
+      student_urls: payload.data.student_urls,
+      question_answer_infos: [{ question_id: '123', card_index: 1, child_info: [
+        { location: { blanks_location: [{ ...rect, blank_index: 1 }] } },
+        { card_index: 2, location: { blanks_location: [{ ...rect, blank_index: 2 }] }, child_info: [
+          { question_id: 0, location: { blanks_location: [{ ...rect, blank_index: 3 }] } },
+        ] },
+        { card_index: 1, location: { blanks_location: [{ ...rect, page_num: 2, blank_index: 4 }] } },
+        null, { location: { blanks_location: [{ ...rect, width: 0 }] } },
+      ] }],
+    } })
+    expect(data.answerBoxes.map(box => [box.questionId, box.page, box.blankIndex])).toEqual([
+      ['123', 1, 1], ['123', 2, 2], ['123', 2, 3], ['123', 2, 4],
+    ])
+  })
+  it('子题的零起始 card_index 和 page_num 参与整份响应的页码判断', () => {
+    const rect = { x: 10, y: 20, width: 30, height: 40 }
+    const data = normalizeStudentImages({ code: 10000, data: {
+      student_urls: payload.data.student_urls,
+      question_answer_infos: [{ question_id: '123', card_index: 1, child_info: [0, 1].map(card_index => ({
+        card_index, question_id: 0,
+        location: { blanks_location: [{ ...rect, page_num: card_index, blank_index: 1 }] },
+      })) }],
+    } })
+    expect(data.answerBoxes.map(box => box.page)).toEqual([1, 2])
+  })
   it('坐标按原始尺寸归一化，缩放不会改变百分比定位', () => {
     expect(boxPercent({ questionId: '1', page: 1, x: 248, y: 350.7, width: 1240, height: 1753.5 }, 2480, 3507))
       .toEqual({ left: '10%', top: '10%', width: '50%', height: '50%' })

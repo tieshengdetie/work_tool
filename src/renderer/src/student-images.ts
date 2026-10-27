@@ -61,14 +61,30 @@ export function normalizeStudentImages(payload: unknown): StudentImages {
   if (!Array.isArray(data.student_urls)) throw new Error('接口响应缺少 student_urls 数组')
   const imageItems = data.student_urls
   const questions = Array.isArray(data.question_answer_infos) ? data.question_answer_infos : []
+  const entries: { questionId: unknown; cardIndex: unknown; location: Record<string, unknown>; drawQuestion: boolean }[] = []
+  const collect = (items: unknown[], parent?: { questionId: unknown; cardIndex: unknown }): void => {
+    for (const item of items) {
+      const question = object(item)
+      const entry = {
+        questionId: parent ? parent.questionId : question.question_id,
+        cardIndex: parent ? question.card_index ?? parent.cardIndex : question.card_index,
+        location: object(parent ? question.location : question.question_location),
+        drawQuestion: !parent,
+      }
+      entries.push(entry)
+      if (Array.isArray(question.child_info)) collect(question.child_info, entry)
+    }
+  }
+  // 子题 question_id 可能为 0，作答框始终关联所属父题，页码缺省时继承父题。
+  collect(questions)
   // index / card_index 都存在从 0 或从 1 开始的数据；origin_index 不参与判断。
   const imageBase = imageItems.some(item => object(item).index === 0) ? 0 : 1
-  const cardBase = questions.some(item => object(item).card_index === 0) ? 0
-    : imageItems.length > 0 && questions.some(item => object(item).card_index === imageItems.length) ? 1
+  const cardBase = entries.some(entry => entry.cardIndex === 0) ? 0
+    : imageItems.length > 0 && entries.some(entry => entry.cardIndex === imageItems.length) ? 1
       : imageBase
   // page_num 可独立采用从 1 开始的页码，不能直接套用 card_index 的偏移。
-  const blankBase = questions.some(item => {
-    const blanks = object(object(item).question_location).blanks_location
+  const blankBase = entries.some(entry => {
+    const blanks = entry.location.blanks_location
     return Array.isArray(blanks) && blanks.some(blank => object(blank).page_num === 0)
   }) ? 0 : 1
   const pageNumber = (value: unknown, base: number): number | null =>
@@ -88,12 +104,11 @@ export function normalizeStudentImages(payload: unknown): StudentImages {
   const validRect = (rect: Record<string, unknown>): boolean =>
     ['x', 'y', 'width', 'height'].every(key => typeof rect[key] === 'number' && Number.isFinite(rect[key]))
     && number(rect.x) >= 0 && number(rect.y) >= 0 && number(rect.width) > 0 && number(rect.height) > 0
-  for (const item of questions) {
-    const question = object(item)
-    const cardPage = pageNumber(question.card_index, cardBase)
-    const locationData = object(question.question_location)
-    const locations = locationData.question_location
-    const id = question.question_id
+  for (const entry of entries) {
+    const cardPage = pageNumber(entry.cardIndex, cardBase)
+    const locationData = entry.location
+    const locations = entry.drawQuestion ? locationData.question_location : []
+    const id = entry.questionId
     if (!(typeof id === 'string' && /^\d+$/.test(id)) && !(typeof id === 'number' && Number.isSafeInteger(id))) continue
     for (const location of Array.isArray(locations) ? locations : []) {
       const rect = object(location)

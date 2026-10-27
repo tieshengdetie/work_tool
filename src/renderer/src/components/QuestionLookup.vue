@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowLeft, Braces, Check, Clipboard, Copy, ExternalLink, FileJson, Image as ImageIcon, LoaderCircle, Minimize2, Search, Settings2, X } from '@lucide/vue'
-import type { QuestionLookup as Lookup, QuestionQueryTarget } from '../../../shared/types'
+import type { QuestionLookup as Lookup, QuestionQueryMethod, QuestionQueryTarget } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
 import JsonTree from './JsonTree.vue'
 import StudentAnswerLookup from './StudentAnswerLookup.vue'
@@ -19,6 +19,7 @@ const apiConfigurationBusy = ref(false)
 const configurationBusy = computed(() => databaseConfigurationBusy.value || apiConfigurationBusy.value)
 const questionId = ref('')
 const scanReqId = ref('')
+const queryMethod = ref<QuestionQueryMethod>('api')
 const lookup = ref<Lookup | null>(null)
 const busy = ref<QuestionQueryTarget | ''>('')
 const error = ref('')
@@ -77,8 +78,8 @@ async function lookupClipboard(): Promise<void> {
     if (!parsed.question) { scanReqId.value = parsed.scan; notice.value = '已识别 scan_req_id，请再填写 question_id。'; return }
     questionId.value = parsed.question; scanReqId.value = parsed.scan
     lookup.value = null; showProcessed.value = false; showJudge.value = false
-    const processedOk = await query('processed')
-    if (processedOk && parsed.scan && revision === clipboardRevision) await query('judge')
+    if (parsed.scan) await query('both')
+    else await query('processed')
   } catch (reason) { if (revision === clipboardRevision) error.value = reason instanceof Error ? reason.message : '无法读取剪贴板，请手动填写编号' }
 }
 function mergeLookup(target: QuestionQueryTarget, result: Lookup): void {
@@ -103,7 +104,7 @@ async function query(target: QuestionQueryTarget): Promise<boolean> {
   const revision = ++queryRevision
   busy.value = target
   try {
-    const result = unwrap(await desktop.questionQuery(question, scan || undefined, target, queryEnvironment.value))
+    const result = unwrap(await desktop.questionQuery(question, scan || undefined, target, queryEnvironment.value, queryMethod.value))
     if (revision !== queryRevision) return false
     mergeLookup(target, result)
     return true
@@ -276,6 +277,7 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
     <section class="settings-card lookup-input-card">
       <div class="section-title"><div><h2>查询条件</h2><p>也可以手动填写编号。</p></div><span class="pill">只读查询</span></div>
       <div class="form-grid"><label class="field"><span>question_id <b>*</b></span><input v-model="questionId" inputmode="numeric" placeholder="例如 409185873957146" @keyup.enter="query('processed')" /></label><label class="field"><span>scan_req_id</span><input v-model="scanReqId" inputmode="numeric" placeholder="可选，例如 411517018933147" @keyup.enter="query('judge')" /></label></div>
+      <div class="query-method"><span>查询方式</span><label><input v-model="queryMethod" type="radio" value="api" />接口查询（默认）</label><label><input v-model="queryMethod" type="radio" value="database" />数据库查询</label></div>
       <div class="form-actions"><button class="button primary" :disabled="!!busy || !questionId" @click="query('processed')"><LoaderCircle v-if="busy === 'processed'" :size="15" class="spin" /><Search v-else :size="15" />查询处理数据</button><button class="button primary" :disabled="!!busy || !questionId || !scanReqId" @click="query('judge')"><LoaderCircle v-if="busy === 'judge'" :size="15" class="spin" /><Search v-else :size="15" />查询判题结果</button><button class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />重新读取剪贴板</button></div>
     </section>
     <div v-if="error" class="inline-message error" role="alert"><AlertCircle :size="16" />{{ error }}</div>
@@ -308,6 +310,9 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
 .question-page { width: 100%; max-width: none; }
 .question-page .settings-card, .question-page .plugin-notice { max-width: none; }
 .lookup-input-card { padding-bottom: 20px; }
+.query-method { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-top: 16px; color: #6d7180; font-size: 13px; }
+.query-method label { display: inline-flex; align-items: center; gap: 6px; color: #4c5362; }
+.query-method input { accent-color: #4758c8; }
 .lookup-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 5px 0 12px; color: #6d7180; font-size: 13px; }
 .result-card { overflow: hidden; }
 .lookup-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #e5e6eb; border-radius: 6px; background: #fafafd; }
