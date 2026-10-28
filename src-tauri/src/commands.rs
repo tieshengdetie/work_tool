@@ -26,6 +26,9 @@ pub(crate) fn plugin_access(window: &WebviewWindow, id: &str) -> AppResult<()> {
         Err("不允许访问其他插件的数据".into())
     }
 }
+async fn app_uses_database(context: &AppContext) -> bool {
+    context.local.lock().await.has_connection("app")
+}
 fn connection_access(window: &WebviewWindow, scope: &str) -> AppResult<()> {
     assert_scope(scope)?;
     if window.label() == "main" {
@@ -231,7 +234,11 @@ pub async fn shared_state(
     context: State<'_, AppContext>,
 ) -> AppResult<SharedState> {
     settings_only(&window)?;
-    context.databases.lock().await.shared().await
+    if app_uses_database(&context).await {
+        context.databases.lock().await.shared().await
+    } else {
+        Ok(context.local.lock().await.shared())
+    }
 }
 #[tauri::command]
 pub async fn launcher_state(
@@ -241,15 +248,11 @@ pub async fn launcher_state(
     if window.label() != "launcher" {
         return Err("不允许读取应用列表".into());
     }
-    let mut databases = context.databases.lock().await;
-    if !databases.status.connected {
-        return Ok(LauncherState {
-            connected: false,
-            favorites: vec![],
-            recent: vec![],
-        });
-    }
-    let shared = databases.shared().await?;
+    let shared = if app_uses_database(&context).await {
+        context.databases.lock().await.shared().await?
+    } else {
+        context.local.lock().await.shared()
+    };
     let mut recent = Vec::new();
     for item in shared.history {
         if !recent.contains(&item.plugin_id) {
@@ -274,7 +277,11 @@ pub async fn favorite(
         settings_only(&window)?;
     }
     assert_plugin(&id)?;
-    context.databases.lock().await.favorite(&id, value).await?;
+    if app_uses_database(&context).await {
+        context.databases.lock().await.favorite(&id, value).await?;
+    } else {
+        context.local.lock().await.favorite(&id, value)?;
+    }
     changed(&app);
     Ok(())
 }
@@ -286,7 +293,11 @@ pub async fn record(
     id: String,
 ) -> AppResult<()> {
     plugin_access(&window, &id)?;
-    context.databases.lock().await.record(&id).await?;
+    if app_uses_database(&context).await {
+        context.databases.lock().await.record(&id).await?;
+    } else {
+        context.local.lock().await.record(&id)?;
+    }
     changed(&app);
     Ok(())
 }
@@ -299,7 +310,11 @@ pub async fn plugin_get(
 ) -> AppResult<Value> {
     plugin_access(&window, &id)?;
     validate_storage_key(&key)?;
-    context.databases.lock().await.get(&id, &key).await
+    if app_uses_database(&context).await {
+        context.databases.lock().await.get(&id, &key).await
+    } else {
+        Ok(context.local.lock().await.plugin_get(&id, &key))
+    }
 }
 #[tauri::command]
 pub async fn plugin_set(
@@ -312,7 +327,14 @@ pub async fn plugin_set(
 ) -> AppResult<()> {
     plugin_access(&window, &id)?;
     validate_storage_key(&key)?;
-    context.databases.lock().await.set(&id, &key, value).await?;
+    if value.to_string().len() > 1024 * 1024 {
+        return Err("单条插件数据不能超过 1 兆字节".into());
+    }
+    if app_uses_database(&context).await {
+        context.databases.lock().await.set(&id, &key, value).await?;
+    } else {
+        context.local.lock().await.plugin_set(&id, &key, value)?;
+    }
     changed(&app);
     Ok(())
 }

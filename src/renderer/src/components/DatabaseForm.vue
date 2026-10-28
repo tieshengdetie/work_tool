@@ -36,7 +36,7 @@ async function perform(action: 'test' | 'save' | 'remove'): Promise<void> {
 
 <template>
   <form class="database-form" @submit.prevent="perform('save')">
-    <div class="section-title"><div><h2>{{ isApp ? '默认数据库' : '外部数据源' }}</h2><p>{{ isApp ? '用于保存应用数据、插件设置、收藏和使用记录。' : '仅用于查询第三方数据，应用产生的数据仍保存到默认数据库。' }}</p></div><span v-if="profile" class="pill"><Check :size="12" />已保存</span></div>
+    <div class="section-title"><div><h2>{{ isApp ? '默认数据库' : '外部数据源' }}</h2><p>{{ isApp ? '配置后用于在多台设备间共享应用数据、插件设置、收藏和使用记录。未配置时自动使用本机存储。' : '仅用于查询第三方数据，应用产生的数据仍保存到应用数据存储中。' }}</p></div><span v-if="profile" class="pill"><Check :size="12" />已保存</span></div>
     <div class="form-grid">
       <label class="field field-wide"><span>主机地址 <b>*</b></span><input v-model="form.host" :disabled="!!busy" placeholder="127.0.0.1 或数据库域名" required maxlength="255" autocomplete="off" spellcheck="false" /></label>
       <label class="field"><span>端口 <b>*</b></span><input v-model.number="form.port" :disabled="!!busy" type="number" min="1" max="65535" required /></label>

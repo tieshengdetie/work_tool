@@ -1,5 +1,6 @@
 use crate::models::{
-    AppResult, DatabaseInput, LocalPreferences, QueryEnvironment, StudentApiCredentials,
+    AppResult, DatabaseInput, HistoryItem, LocalPreferences, QueryEnvironment, SharedState,
+    StudentApiCredentials,
 };
 use aes_gcm::{
     aead::{Aead, KeyInit},
@@ -8,6 +9,7 @@ use aes_gcm::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
 
@@ -24,6 +26,12 @@ struct DiskData {
     student_api: Option<String>,
     #[serde(default)]
     production_student_api: Option<String>,
+    #[serde(default)]
+    favorites: Vec<String>,
+    #[serde(default)]
+    history: Vec<HistoryItem>,
+    #[serde(default)]
+    plugin_data: BTreeMap<String, BTreeMap<String, Value>>,
 }
 pub struct LocalStore {
     path: PathBuf,
@@ -171,6 +179,62 @@ impl LocalStore {
         self.data = next;
         Ok(())
     }
+
+    pub fn shared(&self) -> SharedState {
+        SharedState {
+            favorites: self.data.favorites.clone(),
+            history: self.data.history.clone(),
+        }
+    }
+
+    pub fn favorite(&mut self, id: &str, value: bool) -> AppResult<()> {
+        let mut next = self.data.clone();
+        next.favorites.retain(|item| item != id);
+        if value {
+            next.favorites.push(id.to_owned());
+        }
+        self.write(&next)?;
+        self.data = next;
+        Ok(())
+    }
+
+    pub fn record(&mut self, id: &str) -> AppResult<()> {
+        let mut next = self.data.clone();
+        let next_id = next.history.iter().map(|item| item.id).max().unwrap_or(0) + 1;
+        next.history.insert(
+            0,
+            HistoryItem {
+                id: next_id,
+                plugin_id: id.to_owned(),
+                action: "打开工具".into(),
+                created_at: chrono::Utc::now().to_rfc3339(),
+            },
+        );
+        next.history.truncate(30);
+        self.write(&next)?;
+        self.data = next;
+        Ok(())
+    }
+
+    pub fn plugin_get(&self, id: &str, key: &str) -> Value {
+        self.data
+            .plugin_data
+            .get(id)
+            .and_then(|values| values.get(key))
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    pub fn plugin_set(&mut self, id: &str, key: &str, value: Value) -> AppResult<()> {
+        let mut next = self.data.clone();
+        next.plugin_data
+            .entry(id.to_owned())
+            .or_default()
+            .insert(key.to_owned(), value);
+        self.write(&next)?;
+        self.data = next;
+        Ok(())
+    }
 }
 fn encrypt(key: &[u8], plain: &[u8]) -> AppResult<String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "加密密钥格式不正确")?;
@@ -221,6 +285,34 @@ mod tests {
         assert_eq!(reopened.preferences().shortcut, "Alt+Space");
     }
     #[test]
+    fn shared_data_and_plugin_data_survive_reopen_without_credentials() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = LocalStore::open(directory.path().into()).unwrap();
+
+        store.favorite("workspace-check", true).unwrap();
+        store.favorite("question-lookup", true).unwrap();
+        store.favorite("workspace-check", false).unwrap();
+        store.record("question-lookup").unwrap();
+        store
+            .plugin_set(
+                "question-lookup",
+                "lastQuery",
+                serde_json::json!({ "id": 42 }),
+            )
+            .unwrap();
+
+        let reopened = LocalStore::open(directory.path().into()).unwrap();
+        let shared = reopened.shared();
+        assert_eq!(shared.favorites, vec!["question-lookup"]);
+        assert_eq!(shared.history.len(), 1);
+        assert_eq!(shared.history[0].plugin_id, "question-lookup");
+        assert_eq!(
+            reopened.plugin_get("question-lookup", "lastQuery"),
+            serde_json::json!({ "id": 42 })
+        );
+        assert_eq!(reopened.plugin_get("missing", "key"), Value::Null);
+    }
+    #[test]
     fn plugin_connections_survive_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("worktool-config.json");
@@ -236,6 +328,9 @@ mod tests {
             connections,
             student_api: None,
             production_student_api: None,
+            favorites: Vec::new(),
+            history: Vec::new(),
+            plugin_data: BTreeMap::new(),
         };
         fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
         fs::write(

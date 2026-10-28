@@ -31,6 +31,7 @@ let disposers: (() => void)[] = []
 let refreshTimer: ReturnType<typeof setInterval> | undefined
 let loading = false
 const filtered = computed(() => plugins.filter(plugin => `${plugin.name} ${plugin.description} ${plugin.category}`.toLowerCase().includes(search.value.toLowerCase()) && (page.value !== 'favorites' || shared.value.favorites.includes(plugin.id))))
+const usingLocalStorage = computed(() => !state.value.database)
 const currentTitle = computed(() => selectedPlugin.value ? `${plugins.find(plugin => plugin.id === selectedPlugin.value)?.name ?? '应用'}${pluginSettingsOpen.value ? ' · 设置' : ''}` : page.value === 'settings' ? '设置' : page.value === 'favorites' ? '我的收藏' : page.value === 'recent' ? '最近使用' : '已安装应用')
 function formatShortcut(value: string): string {
   const labels: Record<string, string> = { CommandOrControl: state.value.platform === 'darwin' ? 'Cmd' : 'Ctrl', Command: 'Cmd', Meta: 'Cmd', Control: 'Ctrl', Option: 'Alt' }
@@ -58,8 +59,12 @@ async function refresh(): Promise<void> {
   loading = true
   try {
     state.value = unwrap(await desktop.state())
-    if (state.value.status.connected) { const value = await desktop.shared(); if (value.ok) shared.value = value.data }
-    else shared.value = { favorites: [], history: [] }
+    const value = await desktop.shared()
+    if (value.ok) shared.value = value.data
+    else {
+      if (state.value.database) shared.value = { favorites: [], history: [] }
+      throw new Error(value.error)
+    }
   } catch (error) { notify((error as Error).message) } finally { loading = false }
 }
 async function run(fn: () => Promise<unknown>, message?: string): Promise<void> {
@@ -71,7 +76,7 @@ function handleNavigate(next: string): void {
   if (next.startsWith('plugin:') && plugins.some(plugin => plugin.id === next.slice(7))) { navigate('all'); open(next.slice(7)) }
   else { navigate(next); if (next === 'settings') settingsTab.value = 'database' }
 }
-function open(id: string): void { selectedPlugin.value = id; pluginSettingsOpen.value = false; if (state.value.status.connected) void run(async () => { unwrap(await desktop.record(id)) }) }
+function open(id: string): void { selectedPlugin.value = id; pluginSettingsOpen.value = false; void run(async () => { unwrap(await desktop.record(id)) }) }
 function toggleFavorite(id: string): void { void run(async () => { unwrap(await desktop.favorite(id, !shared.value.favorites.includes(id))) }) }
 function detachPlugin(id: string): void { void run(async () => { unwrap(await desktop.openPlugin(id)) }) }
 function pluginSettings(id: string): void { selectedPlugin.value = id; pluginSettingsOpen.value = true; page.value = 'all'; search.value = ''; about.value = false }
@@ -151,7 +156,7 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
       </nav>
       <div class="sidebar-bottom">
         <span class="user-avatar"><UserRound :size="21" /></span>
-        <div class="local-account"><strong>本机工作区</strong><span>{{ state.status.connected ? '数据库已连接' : '数据库未连接' }}</span></div>
+        <div class="local-account"><strong>本机工作区</strong><span>{{ state.status.connected ? '数据库已连接' : usingLocalStorage ? '本机存储' : '数据库未连接' }}</span></div>
         <button :class="['icon-button', { active: page === 'settings' }]" aria-label="设置" title="设置" @click="navigate('settings')"><Settings2 :size="19" /></button>
       </div>
     </aside>
@@ -190,23 +195,23 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
 
         <template v-else-if="page === 'recent'">
           <header class="page-heading"><h1>最近使用</h1><span class="section-meta">最多显示 30 条记录</span></header>
-          <div v-if="!shared.history.length" class="empty-state"><Activity :size="31" /><h2>暂无使用记录</h2><p>{{ state.status.connected ? '打开应用后，记录会显示在这里。' : '连接默认数据库后，即可保存使用记录。' }}</p><button class="button secondary" @click="navigate(state.status.connected ? 'all' : 'settings')">{{ state.status.connected ? '查看应用' : '配置数据库' }}</button></div>
+          <div v-if="!shared.history.length" class="empty-state"><Activity :size="31" /><h2>暂无使用记录</h2><p>{{ state.status.connected || usingLocalStorage ? '打开应用后，记录会显示在这里。' : '数据库连接中断，暂时无法保存使用记录。' }}</p><button class="button secondary" @click="navigate(state.status.connected || usingLocalStorage ? 'all' : 'settings')">{{ state.status.connected || usingLocalStorage ? '查看应用' : '配置数据库' }}</button></div>
           <div v-else class="history-list"><button v-for="item in shared.history" :key="item.id" class="history-row" @click="open(item.pluginId)"><span class="app-icon"><Database :size="22" /></span><span><strong>{{ plugins.find(plugin => plugin.id === item.pluginId)?.name ?? '内置应用' }}</strong><small>{{ item.action }}</small></span><time :datetime="item.createdAt">{{ formatHistoryTime(item.createdAt) }}</time><ChevronRight :size="16" /></button></div>
         </template>
 
         <template v-else>
           <div v-if="page === 'all' && !search" class="overview-banners">
             <button class="overview-banner workspace-banner" aria-label="查看应用说明" @click="about = true"><div><h1>桌面工具</h1><p>{{ plugins.length }} 个已安装应用</p><span>查看应用说明<ChevronRight :size="13" /></span></div><span class="banner-window" aria-hidden="true"><LayoutGrid :size="38" /></span></button>
-            <button class="overview-banner database-banner" aria-label="管理默认数据库连接" @click="navigate('settings'); settingsTab = 'database'"><div><h2>{{ state.status.connected ? '数据库已连接' : '连接默认数据库' }}</h2><p>{{ state.status.connected ? '收藏、设置和使用记录已共享' : '保存应用数据与使用记录' }}</p><span>{{ state.status.connected ? '管理连接' : '配置连接' }}<ChevronRight :size="13" /></span></div><Database class="banner-database" :size="66" aria-hidden="true" /></button>
+            <button class="overview-banner database-banner" aria-label="管理默认数据库连接" @click="navigate('settings'); settingsTab = 'database'"><div><h2>{{ state.status.connected ? '数据库已连接' : usingLocalStorage ? '使用本机存储' : '数据库连接中断' }}</h2><p>{{ state.status.connected ? '收藏、设置和使用记录已共享' : usingLocalStorage ? '收藏、设置和使用记录保存在本机' : '恢复连接后继续保存应用数据' }}</p><span>{{ state.status.connected ? '管理连接' : usingLocalStorage ? '配置数据库（可选）' : '重新连接' }}<ChevronRight :size="13" /></span></div><Database class="banner-database" :size="66" aria-hidden="true" /></button>
           </div>
           <header class="tools-heading"><h2>{{ search ? '搜索结果' : page === 'favorites' ? '我的收藏' : '已安装应用' }}<span>{{ filtered.length }}</span></h2><button v-if="state.database && !state.status.connected" class="text-button" :disabled="refreshing" @click="reconnect"><RefreshCw :size="14" :class="{ spin: refreshing }" />重新连接数据库</button><span v-else class="section-meta">本机内置</span></header>
           <div v-if="filtered.length" class="app-list">
             <article v-for="plugin in filtered" :key="plugin.id" class="application-row">
               <button class="application-open" @click="open(plugin.id)"><span class="app-icon"><Database :size="26" /></span><span class="application-copy"><strong>{{ plugin.name }}</strong><small>{{ plugin.description }}</small></span></button>
-              <div class="application-actions"><button class="icon-button favorite-button" :class="{ starred: shared.favorites.includes(plugin.id) }" :disabled="busy || !state.status.connected" :aria-label="shared.favorites.includes(plugin.id) ? '取消收藏' : '收藏应用'" :title="state.status.connected ? '收藏应用' : '连接默认数据库后可收藏'" @click="toggleFavorite(plugin.id)"><Star :size="17" /></button><button class="icon-button" aria-label="在独立窗口打开" title="在独立窗口打开" @click="detachPlugin(plugin.id)"><ExternalLink :size="17" /></button><button class="icon-button" aria-label="应用数据源设置" title="应用数据源设置" @click="pluginSettings(plugin.id)"><Settings2 :size="17" /></button></div>
+            <div class="application-actions"><button class="icon-button favorite-button" :class="{ starred: shared.favorites.includes(plugin.id) }" :disabled="busy" :aria-label="shared.favorites.includes(plugin.id) ? '取消收藏' : '收藏应用'" title="收藏应用" @click="toggleFavorite(plugin.id)"><Star :size="17" /></button><button class="icon-button" aria-label="在独立窗口打开" title="在独立窗口打开" @click="detachPlugin(plugin.id)"><ExternalLink :size="17" /></button><button class="icon-button" aria-label="应用数据源设置" title="应用数据源设置" @click="pluginSettings(plugin.id)"><Settings2 :size="17" /></button></div>
             </article>
           </div>
-          <div v-else class="empty-state"><Search v-if="search" :size="31" /><Star v-else :size="31" /><h2>{{ search ? '没有找到相关应用' : '暂无收藏' }}</h2><p>{{ search ? '请试试其他名称或关键词。' : '连接默认数据库后，点击应用右侧的星标即可收藏。' }}</p><button class="button secondary" @click="navigate('all')">查看全部应用</button></div>
+          <div v-else class="empty-state"><Search v-if="search" :size="31" /><Star v-else :size="31" /><h2>{{ search ? '没有找到相关应用' : '暂无收藏' }}</h2><p>{{ search ? '请试试其他名称或关键词。' : usingLocalStorage ? '点击应用右侧的星标即可收藏，数据会保存在本机。' : '数据库连接中断，暂时无法保存收藏。' }}</p><button class="button secondary" @click="navigate('all')">查看全部应用</button></div>
           <template v-if="page === 'all' && !search">
             <header class="tools-heading quick-heading"><h2>常用设置</h2></header>
             <div class="quick-links"><button @click="navigate('settings'); settingsTab = 'database'"><span class="quick-icon"><Database :size="22" /></span><span><strong>默认数据库</strong><small>应用数据、收藏与使用记录</small></span><ChevronRight :size="16" /></button><button @click="navigate('settings'); preferencesTab()"><span class="quick-icon"><Keyboard :size="22" /></span><span><strong>桌面与快捷键</strong><small>悬浮按钮、全局唤起快捷键</small></span><ChevronRight :size="16" /></button></div>
@@ -216,7 +221,7 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
     </div>
   </div>
   <div v-if="about" class="modal-backdrop" @click.self="about = false">
-    <section class="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="icon-button modal-close" aria-label="关闭说明" @click="about = false"><X :size="18" /></button><span class="header-brand"><span class="brand-mark"><i></i><i></i><i></i></span></span><h2 id="about-title">桌面工具<span>版本 {{ state.version }}</span></h2><div class="about-details"><h3>内置应用</h3><p>当前提供工作区连通检查示例，可检查数据保存、外部查询和独立窗口。后续应用随版本更新。</p><h3>数据存储</h3><p>连接信息在本机加密保存。应用数据写入默认数据库，外部数据源仅用于查询。</p></div><button class="button primary" @click="about = false">知道了</button></section>
+    <section class="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="icon-button modal-close" aria-label="关闭说明" @click="about = false"><X :size="18" /></button><span class="header-brand"><span class="brand-mark"><i></i><i></i><i></i></span></span><h2 id="about-title">桌面工具<span>版本 {{ state.version }}</span></h2><div class="about-details"><h3>内置应用</h3><p>当前提供工作区连通检查示例，可检查数据保存、外部查询和独立窗口。后续应用随版本更新。</p><h3>数据存储</h3><p>连接信息在本机加密保存。配置默认数据库后应用数据写入 MySQL，未配置时写入本机；外部数据源仅用于查询。</p></div><button class="button primary" @click="about = false">知道了</button></section>
   </div>
   <Transition name="toast"><div v-if="toast" class="toast-message" role="status"><CircleHelp :size="17" />{{ toast }}<button class="icon-button" aria-label="关闭提示" @click="toast = ''"><X :size="15" /></button></div></Transition>
 </template>

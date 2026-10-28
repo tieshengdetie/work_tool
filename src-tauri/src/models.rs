@@ -151,7 +151,7 @@ pub struct AppState {
     pub stored_connections: Vec<String>,
     pub status: DatabaseStatus,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryItem {
     pub id: u64,
