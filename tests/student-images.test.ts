@@ -109,6 +109,7 @@ describe('学生作答图查询', () => {
     expect(defaultImageKind(page)).toBe('merged')
     expect(imageFor(page, 'merged')).toContain('merged-1')
     expect(imageFor(page, 'questions')).toContain('correct-1')
+    expect(imageFor(page, 'rejudge')).toContain('student-1')
     expect(imageFor(page, 'ocr')).toContain('ocr-1')
     expect(defaultImageKind({ ...page, mergedUrl: '' })).toBe('questions')
     expect(defaultImageKind({ ...page, mergedUrl: '', correctUrl: '' })).toBe('ocr')

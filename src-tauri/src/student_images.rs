@@ -128,7 +128,7 @@ fn redact_response(value: &mut Value, token: &str) {
     }
 }
 
-fn response_excerpt(text: &str, token: &str) -> String {
+pub(crate) fn response_excerpt(text: &str, token: &str) -> String {
     let text = match serde_json::from_str::<Value>(text) {
         Ok(mut value) => {
             redact_response(&mut value, token);
@@ -156,7 +156,7 @@ fn payload_error(message: &str, payload: &Value, token: &str) -> String {
     )
 }
 
-fn error_details(error: &(dyn Error + 'static), token: &str) -> String {
+pub(crate) fn error_details(error: &(dyn Error + 'static), token: &str) -> String {
     let mut messages = vec![error.to_string()];
     let mut source = error.source();
     while let Some(cause) = source {

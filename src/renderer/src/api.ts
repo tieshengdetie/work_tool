@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { AppState, DesktopAPI, Result } from '../../shared/types'
 
 export const initialState: AppState = {
-  version: '0.1.27', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
+  version: '0.1.36', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
   database: null, pluginDatabases: {}, storedConnections: [], status: { connected: false, message: '尚未配置应用数据库' }
 }
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<Result<T>> {
@@ -20,6 +20,7 @@ function subscribe<T>(name: string, callback: (payload: T) => void): () => void 
   return () => { disposed = true; unlisten?.() }
 }
 export const desktop: DesktopAPI = {
+  machineJudge: (host, requestJson) => call('machine_judge', { host, requestJson }),
   state: () => isTauri() ? call('app_state') : Promise.resolve({ ok: true, data: initialState }),
   launcherState: () => isTauri() ? call('launcher_state') : Promise.resolve({ ok: true, data: { connected: false, favorites: [], recent: [] } }),
   launchApplication: id => call('launch_application', { id }),

@@ -17,7 +17,7 @@ export interface QuestionBox {
 }
 export interface AnswerBox extends QuestionBox { blankIndex: number | null }
 export interface StudentImages { pages: AnswerPage[]; boxes: QuestionBox[]; answerBoxes: AnswerBox[] }
-export type AnswerImageKind = 'merged' | 'ocr' | 'questions'
+export type AnswerImageKind = 'merged' | 'ocr' | 'questions' | 'rejudge'
 
 function object(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -139,7 +139,8 @@ export function normalizeStudentImages(payload: unknown): StudentImages {
 }
 
 export function imageFor(page: AnswerPage, kind: AnswerImageKind): string {
-  return { merged: page.mergedUrl, ocr: page.ocrUrl, questions: page.correctUrl }[kind]
+  // 重批坐标来自学生作答原图，不能叠加到题目框图上。
+  return { merged: page.mergedUrl, ocr: page.ocrUrl, rejudge: page.url, questions: page.correctUrl }[kind]
 }
 export function defaultImageKind(page: AnswerPage): AnswerImageKind {
   return (['merged', 'questions', 'ocr'] as const).find(kind => imageFor(page, kind)) ?? 'questions'

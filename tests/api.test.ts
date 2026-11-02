@@ -7,6 +7,12 @@ import { desktop, initialState } from '../src/renderer/src/api'
 
 beforeEach(() => { vi.resetAllMocks(); mocks.isTauri.mockReturnValue(true) })
 describe('Tauri 界面桥接', () => {
+  it('public 批改只传入 host 和原始请求，不传入认证信息', async () => {
+    mocks.invoke.mockResolvedValue({ code: 10000, data: { judges: [] } })
+    const body = '{"student_id":18446744073709551615}'
+    await desktop.machineJudge('http://localhost:8993', body)
+    expect(mocks.invoke).toHaveBeenCalledWith('machine_judge', { host: 'http://localhost:8993', requestJson: body })
+  })
   it('浏览器预览不模拟持久化成功', async () => {
     mocks.isTauri.mockReturnValue(false)
     expect(await desktop.state()).toEqual({ ok: true, data: initialState })

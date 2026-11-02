@@ -7,11 +7,29 @@ import JsonTree from './JsonTree.vue'
 import StudentAnswerLookup from './StudentAnswerLookup.vue'
 import QueryEnvironmentSwitch from './QueryEnvironmentSwitch.vue'
 import QuestionDatabaseSettings from './QuestionDatabaseSettings.vue'
+import MachineJudgeRequest from './MachineJudgeRequest.vue'
+import { rowId, rowRequest } from '../machine-judge'
+import type { RejudgePreview } from '../machine-judge'
 import { environmentLabel, queryEnvironment } from '../query-environment'
 
 const props = defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{ back: []; settings: [] }>()
 const activeTab = ref<'database' | 'images'>('database')
+const rejudgePreview = ref<RejudgePreview | null>(null)
+let previewKey = 0
+function renderRejudge(payload: Omit<RejudgePreview, 'key'>): void {
+  rejudgePreview.value = { ...payload, key: ++previewKey }
+  imagesVisited.value = true; activeTab.value = 'images'
+}
+const rejudgeRequest = ref<{ request?: unknown; key: number; question: string; scan: string } | null>(null)
+let rejudgeKey = 0
+function openRejudge(row?: Record<string, unknown>): void {
+  rejudgeRequest.value = { request: row ? rowRequest(row) : undefined, key: ++rejudgeKey,
+    question: rowId(row, 'question_id') || lookup.value?.questionId || questionId.value,
+    scan: rowId(row, 'scan_req_id') || lookup.value?.scanReqId || scanReqId.value }
+  hoverPreview.value = null
+  void nextTick().then(() => document.getElementById('machine-judge-request')?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+}
 const imagesVisited = ref(false)
 const connectionSettingsOpen = ref(false)
 const databaseConfigurationBusy = ref(false)
@@ -45,6 +63,8 @@ let previewTimer: ReturnType<typeof setTimeout> | undefined
 let queryRevision = 0
 let clipboardRevision = 0
 watch(queryEnvironment, () => {
+  rejudgePreview.value = null
+  rejudgeRequest.value = null
   queryRevision += 1; clipboardRevision += 1
   busy.value = ''; lookup.value = null; error.value = ''; notice.value = ''
   showProcessed.value = false; showJudge.value = false; expanded.value = {}
@@ -282,14 +302,16 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
     </section>
     <div v-if="error" class="inline-message error" role="alert"><AlertCircle :size="16" />{{ error }}</div>
     <div v-if="notice" class="inline-message" role="status"><Clipboard :size="16" />{{ notice }}</div>
+    <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />重批接口设置</button><span>默认请求本地 8993 端口；可设置自定义 host，点击记录旁的「重新批改」查看响应</span></div>
     <template v-if="lookup">
       <div class="lookup-summary"><span>{{ environmentLabel(queryEnvironment) }}</span><span>question_id：{{ lookup.questionId }}</span><span v-if="lookup.scanReqId">scan_req_id：{{ lookup.scanReqId }}</span><span v-else>未查询 judge_req_resps</span></div>
-      <section v-if="showProcessed" class="settings-card result-card"><div class="section-title"><div><h2>processed_data</h2><p>{{ lookup.processed.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.processed.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th v-for="key in columns(lookup.processed)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.processed" :key="`processed-${rowIndex}`"><td v-for="key in columns(lookup.processed)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('processed', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('processed', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key], key) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 processed_data 记录。</div></section>
-      <section v-if="showJudge && lookup.scanReqId" class="settings-card result-card"><div class="section-title"><div><h2>judge_req_resps</h2><p>{{ lookup.judge.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.judge.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th v-for="key in columns(lookup.judge)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.judge" :key="`judge-${rowIndex}`"><td v-for="key in columns(lookup.judge)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('judge', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('judge', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key], key) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 judge_req_resps 记录。</div></section>
+      <section v-if="showProcessed" class="settings-card result-card"><div class="section-title"><div><h2>processed_data</h2><p>{{ lookup.processed.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.processed.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th class="row-judge-action">操作</th><th v-for="key in columns(lookup.processed)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.processed" :key="`processed-${rowIndex}`"><td class="row-judge-action"><button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button><span v-else class="row-no-request">无 RequestJson</span></td><td v-for="key in columns(lookup.processed)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('processed', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('processed', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key], key) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 processed_data 记录。</div></section>
+      <section v-if="showJudge && lookup.scanReqId" class="settings-card result-card"><div class="section-title"><div><h2>judge_req_resps</h2><p>{{ lookup.judge.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.judge.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th class="row-judge-action">操作</th><th v-for="key in columns(lookup.judge)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.judge" :key="`judge-${rowIndex}`"><td class="row-judge-action"><button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button><span v-else class="row-no-request">无 RequestJson</span></td><td v-for="key in columns(lookup.judge)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('judge', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('judge', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key], key) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 judge_req_resps 记录。</div></section>
       <div v-if="!hasAny" class="result-empty standalone">没有找到匹配记录，请检查编号或数据源。</div>
     </template>
+    <MachineJudgeRequest v-if="rejudgeRequest" id="machine-judge-request" :key="rejudgeRequest.key" :request="rejudgeRequest.request" :question-id="rejudgeRequest.question" :scan-req-id="rejudgeRequest.scan" @close="rejudgeRequest = null" @render="renderRejudge" />
     </div>
-    <div v-if="imagesVisited" v-show="activeTab === 'images'" id="student-images-panel" role="tabpanel" aria-labelledby="student-images-tab"><StudentAnswerLookup @query-question="queryFromImage" @saving="apiConfigurationBusy = $event" /></div>
+    <div v-if="imagesVisited" v-show="activeTab === 'images'" id="student-images-panel" role="tabpanel" aria-labelledby="student-images-tab"><StudentAnswerLookup :rejudge-preview="rejudgePreview" @query-question="queryFromImage" @saving="apiConfigurationBusy = $event" /></div>
   </section>
   <div v-if="hoverPreview" class="cell-preview" :class="[`cell-preview-${hoverPreview.kind}`, { 'cell-preview-expanded': previewExpanded }]" :style="{ left: `${hoverPreview.x}px`, top: `${hoverPreview.y}px` }" @mouseenter="keepCellPreview" @mouseleave="hideCellPreview" @pointerdown="beginPreviewInteraction" @pointerup="endPreviewInteraction">
     <div class="cell-preview-title"><span>{{ hoverPreview.title }}</span><button v-if="hoverPreview.kind === 'json'" class="preview-copy" @click.stop="copyText(hoverPreview.value)"><Check v-if="copied" :size="13" /> <Copy v-else :size="13" />{{ copied ? '已复制' : '复制 JSON' }}</button></div>
@@ -307,6 +329,7 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
 </template>
 
 <style scoped>
+.judge-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }.judge-entry > span { font-size: 12px; color: #89909d; }.lookup-table .row-judge-action { position: sticky; left: 0; z-index: 2; background: #fafbfd; min-width: 110px; padding: 10px 12px; box-shadow: 1px 0 #e1e5ed; }.lookup-table th.row-judge-action { z-index: 3; }.row-no-request { font-size: 11px; color: #a0a5af; }
 .question-page { width: 100%; max-width: none; }
 .question-page .settings-card, .question-page .plugin-notice { max-width: none; }
 .lookup-input-card { padding-bottom: 20px; }

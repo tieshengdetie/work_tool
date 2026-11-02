@@ -30,6 +30,7 @@ export interface AppState {
 }
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 export interface DesktopAPI {
+  machineJudge(host: string, requestJson: string): Promise<Result<unknown>>
   state(): Promise<Result<AppState>>
   launcherState(): Promise<Result<LauncherState>>
   launchApplication(id: string): Promise<Result<void>>

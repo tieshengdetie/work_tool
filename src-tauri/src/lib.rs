@@ -2,6 +2,7 @@ mod commands;
 mod database;
 mod floating;
 mod local;
+mod machine_judge;
 mod models;
 mod query;
 mod student_images;
@@ -102,6 +103,7 @@ pub fn run() {
             student_images::student_api_profile,
             student_images::save_student_api,
             student_images::student_image_query,
+            machine_judge::machine_judge,
             commands::read_clipboard,
             commands::plugin_connection,
             commands::save_preferences,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, Check, Clipboard, Image as ImageIcon, LoaderCircle, Save, Search, Settings2 } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import { extractStudentParams, normalizeStudentImages, tokenIdentity } from '../student-images'
@@ -7,8 +7,13 @@ import type { StudentImages } from '../student-images'
 import AnswerImageViewer from './AnswerImageViewer.vue'
 import { environmentLabel, queryEnvironment } from '../query-environment'
 import { extractCurlCredentials } from '../curl-headers'
+import { requestImages } from '../machine-judge'
+import type { RejudgePreview, RejudgeRenderInput } from '../machine-judge'
 
+const props = defineProps<{ rejudgePreview?: RejudgePreview | null }>()
 const emit = defineEmits<{ queryQuestion: [questionId: string, scanReqId: string]; saving: [value: boolean] }>()
+const renderInput = ref<RejudgeRenderInput | null>(null)
+const pendingRenderScan = ref('')
 const rawText = ref('')
 const scanReqId = ref('')
 const homeworkId = ref('')
@@ -33,6 +38,7 @@ const curlFeedback = ref('')
 const curlValid = ref(false)
 let queryRevision = 0
 let profileRevision = 0
+let credentialsTask: Promise<void> = Promise.resolve()
 const currentPage = computed(() => result.value?.pages[pageIndex.value])
 const canQuery = computed(() => /^\d{1,20}$/.test(scanReqId.value) && /^\d{1,20}$/.test(homeworkId.value) && configured.value && !credentialsLoading.value && !saving.value)
 
@@ -90,12 +96,14 @@ async function query(): Promise<void> {
   busy.value = true
   const revision = ++queryRevision
   const scan = scanReqId.value, homework = homeworkId.value
+  if (!pendingRenderScan.value || pendingRenderScan.value !== scan) renderInput.value = null
   try {
     result.value = null
     const response = unwrap(await desktop.studentImageQuery(scan, homework, queryEnvironment.value))
     if (revision !== queryRevision) return
     result.value = normalizeStudentImages(response)
     resultParams.value = { scan, homework }; pageIndex.value = 0
+    pendingRenderScan.value = ''
     if (!result.value.pages.length) notice.value = '接口查询成功，但尚未返回学生作答图片。'
   } catch (reason) { if (revision === queryRevision) error.value = (reason as Error).message }
   finally { if (revision === queryRevision) busy.value = false }
@@ -119,9 +127,44 @@ async function loadCredentials(): Promise<void> {
 }
 watch(queryEnvironment, () => {
   queryRevision += 1; busy.value = false; result.value = null; pageIndex.value = 0
+  renderInput.value = null; pendingRenderScan.value = ''
   error.value = ''; notice.value = ''
-  void loadCredentials()
+  credentialsTask = loadCredentials()
 }, { immediate: true, flush: 'sync' })
+watch(() => props.rejudgePreview, async preview => {
+  if (!preview) return
+  queryRevision += 1; busy.value = false; error.value = ''; notice.value = ''
+  const parsed = extractStudentParams(preview.requestText)
+  // scan_req_id 可为数组；优先从本次实际发送的请求取值，避免编辑后仍使用记录中的旧编号。
+  const arrayScan = preview.requestText.match(/"scan_req_id"\s*:\s*\[\s*"?(\d+)/)?.[1] ?? ''
+  const scan = parsed.scanReqId || arrayScan || preview.scanReqId
+  const originalResult = result.value
+  const originalParams = resultParams.value
+  rawText.value = preview.requestText
+  await nextTick()
+  if (props.rejudgePreview?.key !== preview.key) return
+  scanReqId.value = scan
+  homeworkId.value = parsed.homeworkId
+  renderInput.value = { key: preview.key, text: preview.responseText }
+  pendingRenderScan.value = scan
+  const requestPages = requestImages(preview.requestText)
+  if (requestPages) {
+    result.value = requestPages; resultParams.value = { scan, homework: parsed.homeworkId }; pageIndex.value = 0
+    pendingRenderScan.value = ''
+  } else if (scan && originalParams.scan === scan && originalResult?.pages.length) {
+    result.value = originalResult; pageIndex.value = 0; pendingRenderScan.value = ''
+  } else {
+    result.value = null
+    if (credentialsLoading.value) {
+      await credentialsTask
+      if (props.rejudgePreview?.key !== preview.key) return
+    }
+    if (canQuery.value) await query()
+    else notice.value = '已接收重批响应。请求中没有原图地址，请补全扫描／作业编号并查询学生作答图，查询成功后会自动渲染。'
+  }
+  await nextTick()
+  if (props.rejudgePreview?.key === preview.key) document.getElementById('student-images-panel')?.querySelector('.answer-viewer')?.scrollIntoView({ block: 'start' })
+}, { immediate: true })
 onUnmounted(() => { queryRevision += 1; profileRevision += 1 })
 </script>
 
@@ -154,7 +197,7 @@ onUnmounted(() => { queryRevision += 1; profileRevision += 1 })
     <section v-if="result && result.pages.length" class="student-result">
       <div class="result-heading"><div><h2>学生作答图片</h2><p>{{ environmentLabel(queryEnvironment) }} · 扫描编号 {{ resultParams.scan }} · 作业编号 {{ resultParams.homework }}</p></div><span class="pill">{{ result.pages.length }} 面</span></div>
       <nav class="page-tabs" aria-label="作答图片页码"><button v-for="(page, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
-      <AnswerImageViewer v-if="currentPage" :page="currentPage" :page-index="pageIndex" :page-count="result.pages.length" :boxes="result.boxes" :answer-boxes="result.answerBoxes" @change-page="pageIndex = $event" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
+      <AnswerImageViewer :render-input="renderInput" v-if="currentPage" :page="currentPage" :page-index="pageIndex" :page-count="result.pages.length" :boxes="result.boxes" :answer-boxes="result.answerBoxes" :page-numbers="result.pages.map(page => page.index)" @change-page="pageIndex = $event" @go-to-page="number => { const index = result!.pages.findIndex(page => page.index === number); if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
     </section>
     <div v-else-if="!busy && !result" class="student-empty"><ImageIcon :size="34" /><p>查询后在这里查看正反面图片</p><span>支持批改结果图、OCR 图片与题目框图</span></div>
   </div>
