@@ -26,6 +26,6 @@
     "category": "Productivity",
     "shortDescription": "你的个人桌面工作台",
     "windows": { "nsis": { "displayLanguageSelector": true, "languages": ["SimpChinese", "English"], "installerHooks": "installer-hooks.nsh" } },
-    "macOS": { "minimumSystemVersion": "12.0" }
+    "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-" }
   }
 }

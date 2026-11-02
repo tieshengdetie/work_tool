@@ -11,7 +11,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Write, path::PathBuf};
+use std::{collections::BTreeMap, fs, io::Write, path::PathBuf, sync::OnceLock};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +37,7 @@ pub struct LocalStore {
     path: PathBuf,
     data: DiskData,
     key_account: String,
+    key_cache: OnceLock<Vec<u8>>,
 }
 impl LocalStore {
     pub fn open(directory: PathBuf) -> AppResult<Self> {
@@ -62,29 +63,42 @@ impl LocalStore {
             path,
             data,
             key_account: format!("config-key-{}", &digest[..24]),
+            key_cache: OnceLock::new(),
         };
         Ok(store)
     }
     fn key(&self, create: bool) -> AppResult<Vec<u8>> {
-        let entry = keyring::Entry::new("com.worktool.desktop", &self.key_account)
-            .map_err(|_| "系统凭据存储不可用")?;
-        match entry.get_secret() {
-            Ok(key) if key.len() == 32 => Ok(key),
-            Err(keyring::Error::NoEntry)
-                if create
-                    && self.data.connections.is_empty()
-                    && self.data.student_api.is_none()
-                    && self.data.production_student_api.is_none() =>
-            {
-                let mut key = vec![0; 32];
-                OsRng.fill_bytes(&mut key);
-                entry
-                    .set_secret(&key)
-                    .map_err(|_| "无法保存系统加密密钥，连接信息尚未保存")?;
-                Ok(key)
+        self.cached_key(|| {
+            let entry = keyring::Entry::new("com.worktool.desktop", &self.key_account)
+                .map_err(|_| "系统凭据存储不可用")?;
+            match entry.get_secret() {
+                Ok(key) if key.len() == 32 => Ok(key),
+                Err(keyring::Error::NoEntry)
+                    if create
+                        && self.data.connections.is_empty()
+                        && self.data.student_api.is_none()
+                        && self.data.production_student_api.is_none() =>
+                {
+                    let mut key = vec![0; 32];
+                    OsRng.fill_bytes(&mut key);
+                    entry
+                        .set_secret(&key)
+                        .map_err(|_| "无法保存系统加密密钥，连接信息尚未保存")?;
+                    Ok(key)
+                }
+                _ => Err("无法读取本机加密密钥，请在设置中移除旧连接后重新配置".into()),
             }
-            _ => Err("无法读取本机加密密钥，请在设置中移除旧连接后重新配置".into()),
+        })
+    }
+    fn cached_key(&self, load: impl FnOnce() -> AppResult<Vec<u8>>) -> AppResult<Vec<u8>> {
+        if let Some(key) = self.key_cache.get() {
+            return Ok(key.clone());
         }
+        let key = load()?;
+        // LocalStore 由 AppContext 的互斥锁保护；授权后仅在本次运行内复用密钥，
+        // 避免状态轮询、窗口聚焦和各插件读取同一条钥匙串记录时重复弹窗。
+        let _ = self.key_cache.set(key.clone());
+        Ok(key)
     }
     fn write(&self, data: &DiskData) -> AppResult<()> {
         let directory = self.path.parent().ok_or("无效的配置目录")?;
@@ -258,6 +272,67 @@ fn decrypt(key: &[u8], encrypted: &str) -> AppResult<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn authorized_key_is_reused_for_connections_and_api_without_another_keyring_read() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut store = LocalStore::open(directory.path().into()).unwrap();
+        let reads = std::cell::Cell::new(0);
+        let load = || {
+            reads.set(reads.get() + 1);
+            Ok(vec![7; 32])
+        };
+        assert_eq!(store.cached_key(load).unwrap(), vec![7; 32]);
+        assert_eq!(store.cached_key(load).unwrap(), vec![7; 32]);
+        assert_eq!(reads.get(), 1);
+
+        let config = DatabaseInput {
+            host: "127.0.0.1".into(),
+            port: 3306,
+            database: "test_only".into(),
+            user: "test_only".into(),
+            password: Some("dummy-test-password".into()),
+            tls: false,
+        };
+        store.save_connection("app", &config).unwrap();
+        let credentials = StudentApiCredentials {
+            token: "test-token".into(),
+            user_id: "123".into(),
+            user_type: "1".into(),
+            platform: "4".into(),
+        };
+        store
+            .save_student_api(&credentials, QueryEnvironment::Test)
+            .unwrap();
+        for _ in 0..3 {
+            assert_eq!(
+                store.connection("app").unwrap().unwrap().password,
+                config.password
+            );
+            assert_eq!(
+                store
+                    .student_api(QueryEnvironment::Test)
+                    .unwrap()
+                    .unwrap()
+                    .token,
+                "test-token"
+            );
+        }
+        let content = fs::read_to_string(&store.path).unwrap();
+        assert!(!content.contains("dummy-test-password"));
+        assert!(!content.contains("test-token"));
+        assert!(LocalStore::open(directory.path().into())
+            .unwrap()
+            .key_cache
+            .get()
+            .is_none());
+    }
+    #[test]
+    fn denied_keyring_access_can_be_retried_without_caching_the_failure() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = LocalStore::open(directory.path().into()).unwrap();
+        assert!(store.cached_key(|| Err("access denied".into())).is_err());
+        assert_eq!(store.cached_key(|| Ok(vec![7; 32])).unwrap(), vec![7; 32]);
+    }
     #[test]
     fn credentials_are_authenticated_and_use_random_nonces() {
         let key = [7; 32];
