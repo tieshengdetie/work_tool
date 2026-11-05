@@ -59,6 +59,8 @@ export function normalizeStudentImages(payload: unknown): StudentImages {
   if (response.code !== 10000) throw new Error(`查询失败：${String(response.msg ?? '接口未返回成功结果')}`)
   const data = object(response.data)
   if (!Array.isArray(data.student_urls)) throw new Error('接口响应缺少 student_urls 数组')
+  // 二维码题卡以左上角黑色定位块为坐标原点，转换为整页原图坐标后再按比例显示。
+  const coordinateOffset = data.card_type === 2 ? 25 : 0
   const imageItems = data.student_urls
   const questions = Array.isArray(data.question_answer_infos) ? data.question_answer_infos : []
   const entries: { questionId: unknown; cardIndex: unknown; location: Record<string, unknown>; drawQuestion: boolean }[] = []
@@ -115,7 +117,7 @@ export function normalizeStudentImages(payload: unknown): StudentImages {
       if (!validRect(rect) || cardPage === null) continue
       const box: QuestionBox = {
         questionId: String(id), page: cardPage,
-        x: number(rect.x), y: number(rect.y), width: number(rect.width), height: number(rect.height),
+        x: number(rect.x) + coordinateOffset, y: number(rect.y) + coordinateOffset, width: number(rect.width), height: number(rect.height),
       }
       if (box.page > 0 && box.x >= 0 && box.y >= 0 && box.width > 0 && box.height > 0) boxes.push(box)
     }
@@ -127,7 +129,7 @@ export function normalizeStudentImages(payload: unknown): StudentImages {
       if (page === null) continue
       const box: AnswerBox = {
         questionId: String(id), page,
-        x: number(rect.x), y: number(rect.y), width: number(rect.width), height: number(rect.height),
+        x: number(rect.x) + coordinateOffset, y: number(rect.y) + coordinateOffset, width: number(rect.width), height: number(rect.height),
         blankIndex: Number.isInteger(rect.blank_index) && number(rect.blank_index) > 0 ? number(rect.blank_index) : null,
       }
       // 跨页题目可能在多条记录中重复携带相同的答题框。

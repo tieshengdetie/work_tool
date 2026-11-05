@@ -19,6 +19,38 @@ const payload = {
 }
 
 describe('学生作答图查询', () => {
+  it('二维码题卡的正反页题框及父子题答题框均按原图坐标偏移25像素，尺寸不变且不累计偏移', () => {
+    const fixture = (cardType?: number) => ({ code: 10000, data: {
+      card_type: cardType,
+      student_urls: payload.data.student_urls.map((page, index) => ({ ...page, index })),
+      question_answer_infos: [0, 1].map(card_index => ({
+        card_index, question_id: '123',
+        question_location: {
+          question_location: [{ x: 100, y: 200, width: 300, height: 400 }],
+          blanks_location: [{ x: 120, y: 230, width: 100, height: 50, page_num: card_index + 1, blank_index: 1 }],
+        },
+        child_info: [{ location: { blanks_location: [
+          { x: 140, y: 260, width: 80, height: 40, blank_index: 2 },
+          { x: 120, y: 230, width: 100, height: 50, blank_index: 1 },
+        ] } }],
+      })),
+    } })
+    const input = fixture(2)
+    const snapshot = JSON.stringify(input)
+    const shifted = normalizeStudentImages(input)
+    const normal = normalizeStudentImages(fixture(1))
+    const offset = <T extends { x: number; y: number }>(box: T): T => ({ ...box, x: box.x + 25, y: box.y + 25 })
+    expect(shifted.boxes).toEqual(normal.boxes.map(offset))
+    expect(shifted.answerBoxes).toEqual(normal.answerBoxes.map(offset))
+    expect(shifted.boxes.map(box => box.page)).toEqual([1, 2])
+    expect(shifted.answerBoxes.map(box => [box.page, box.blankIndex])).toEqual([[1, 1], [1, 2], [2, 1], [2, 2]])
+    expect(shifted.pages).toEqual(normal.pages)
+    expect(normalizeStudentImages(fixture())).toEqual(normal)
+    expect(normalizeStudentImages(fixture(0))).toEqual(normal)
+    expect(normalizeStudentImages(input)).toEqual(shifted)
+    expect(JSON.stringify(input)).toBe(snapshot)
+    expect(boxPercent(shifted.boxes[0], 2480, 3507)).toMatchObject({ left: `${125 / 2480 * 100}%`, top: `${225 / 3507 * 100}%` })
+  })
   it('从嵌套 JSON、日志、URL 和转义文本提取原始编号', () => {
     for (const text of [
       '{"request":{"scan_req_id":18446744073709551615,"homework_id":111014}}',
