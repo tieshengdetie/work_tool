@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { AppState, DesktopAPI, Result } from '../../shared/types'
 
 export const initialState: AppState = {
-  version: '0.1.37', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
+  version: '0.1.41', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
   database: null, pluginDatabases: {}, storedConnections: [], status: { connected: false, message: '尚未配置应用数据库' }
 }
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<Result<T>> {

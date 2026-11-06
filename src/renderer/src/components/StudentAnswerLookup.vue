@@ -2,7 +2,7 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, Check, Clipboard, Image as ImageIcon, LoaderCircle, Save, Search, Settings2 } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
-import { extractStudentParams, normalizeStudentImages, tokenIdentity } from '../student-images'
+import { extractStudentParams, manualStudentImages, normalizeStudentImages, tokenIdentity } from '../student-images'
 import type { StudentImages } from '../student-images'
 import AnswerImageViewer from './AnswerImageViewer.vue'
 import { environmentLabel, queryEnvironment } from '../query-environment'
@@ -20,6 +20,9 @@ const homeworkId = ref('')
 const result = ref<StudentImages | null>(null)
 const resultParams = ref({ scan: '', homework: '' })
 const pageIndex = ref(0)
+const viewerRevision = ref(0)
+const manualOpen = ref(false), manualText = ref(''), manualError = ref('')
+const emptyPage = { index: 1, url: '', correctUrl: '', ocrUrl: '', mergedUrl: '', width: 0, height: 0 }
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -41,6 +44,17 @@ let profileRevision = 0
 let credentialsTask: Promise<void> = Promise.resolve()
 const currentPage = computed(() => result.value?.pages[pageIndex.value])
 const canQuery = computed(() => /^\d{1,20}$/.test(scanReqId.value) && /^\d{1,20}$/.test(homeworkId.value) && configured.value && !credentialsLoading.value && !saving.value)
+
+function loadManualImages(): void {
+  manualError.value = ''
+  try {
+    const images = manualStudentImages(manualText.value)
+    queryRevision += 1; busy.value = false
+    result.value = images; pageIndex.value = 0; resultParams.value = { scan: '', homework: '' }
+    pendingRenderScan.value = ''; manualOpen.value = false
+    error.value = ''; notice.value = '已手动载入图片，无需调用学生作答图接口。'
+  } catch (reason) { manualError.value = (reason as Error).message }
+}
 
 watch(rawText, value => {
   const parsed = extractStudentParams(value)
@@ -95,6 +109,7 @@ async function query(): Promise<void> {
   if (!canQuery.value) { error.value = '请填写两个数字编号，并先保存接口认证信息。'; return }
   busy.value = true
   const revision = ++queryRevision
+  viewerRevision.value++
   const scan = scanReqId.value, homework = homeworkId.value
   if (!pendingRenderScan.value || pendingRenderScan.value !== scan) renderInput.value = null
   try {
@@ -127,6 +142,7 @@ async function loadCredentials(): Promise<void> {
 }
 watch(queryEnvironment, () => {
   queryRevision += 1; busy.value = false; result.value = null; pageIndex.value = 0
+  viewerRevision.value++; manualText.value = ''; manualError.value = ''; manualOpen.value = false
   renderInput.value = null; pendingRenderScan.value = ''
   error.value = ''; notice.value = ''
   credentialsTask = loadCredentials()
@@ -194,12 +210,17 @@ onUnmounted(() => { queryRevision += 1; profileRevision += 1 })
     </form>
     <div v-if="error" class="inline-message error api-error" role="alert"><AlertCircle :size="16" /><pre>{{ error }}</pre></div>
     <div v-if="notice" class="inline-message" role="status"><Check :size="16" />{{ notice }}</div>
-    <section v-if="result && result.pages.length" class="student-result">
-      <div class="result-heading"><div><h2>学生作答图片</h2><p>{{ environmentLabel(queryEnvironment) }} · 扫描编号 {{ resultParams.scan }} · 作业编号 {{ resultParams.homework }}</p></div><span class="pill">{{ result.pages.length }} 面</span></div>
-      <nav class="page-tabs" aria-label="作答图片页码"><button v-for="(page, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
-      <AnswerImageViewer :render-input="renderInput" v-if="currentPage" :page="currentPage" :page-index="pageIndex" :page-count="result.pages.length" :boxes="result.boxes" :answer-boxes="result.answerBoxes" :page-numbers="result.pages.map(page => page.index)" @change-page="pageIndex = $event" @go-to-page="number => { const index = result!.pages.findIndex(page => page.index === number); if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
+    <section class="student-result">
+      <div class="result-heading"><div><h2>学生作答图片</h2><p v-if="resultParams.scan && result?.pages.length">{{ environmentLabel(queryEnvironment) }} · 扫描编号 {{ resultParams.scan }} · 作业编号 {{ resultParams.homework }}</p><p v-else>可直接使用单题渲染；手动载入原图后也可使用重批渲染，无需查询接口。</p></div><div class="image-source-actions"><span v-if="result?.pages.length" class="pill">{{ result.pages.length }} 面</span><button class="text-button" :aria-expanded="manualOpen" @click="manualOpen = !manualOpen"><ImageIcon :size="15" />手动载入图片</button></div></div>
+      <form v-if="manualOpen" class="manual-images" aria-label="手动载入图片" @submit.prevent="loadManualImages">
+        <label class="field"><span>图片地址或 JSON</span><textarea v-model="manualText" rows="3" spellcheck="false" placeholder="每行一页原图地址，或粘贴含 stu_paper_image 的请求／含 student_urls 的图片接口响应 JSON" /></label>
+        <p>图片地址按正反页顺序填写；完整图片响应还可载入批改结果图、OCR 图片与题框。</p>
+        <p v-if="manualError" class="manual-error" role="alert">{{ manualError }}</p>
+        <button class="button secondary" :disabled="!manualText.trim()">载入图片</button>
+      </form>
+      <nav v-if="result?.pages.length" class="page-tabs" aria-label="作答图片页码"><button v-for="(page, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
+      <AnswerImageViewer :key="viewerRevision" :render-input="renderInput" :page="currentPage ?? emptyPage" :page-index="pageIndex" :page-count="result?.pages.length ?? 0" :boxes="result?.boxes ?? []" :answer-boxes="result?.answerBoxes ?? []" :page-numbers="result?.pages.map(page => page.index) ?? []" @change-page="pageIndex = $event" @go-to-page="number => { const index = result?.pages.findIndex(page => page.index === number) ?? -1; if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
     </section>
-    <div v-else-if="!busy && !result" class="student-empty"><ImageIcon :size="34" /><p>查询后在这里查看正反面图片</p><span>支持批改结果图、OCR 图片与题目框图</span></div>
   </div>
 </template>
 
@@ -226,6 +247,10 @@ onUnmounted(() => { queryRevision += 1; profileRevision += 1 })
 .parse-notice { color: #a6783d; font-size: 13px; margin-top: 8px; }
 .fixed-platform { color: #8b909c; font-size: 13px; }
 .student-result { margin-top: 24px; }
+.image-source-actions { display: flex; align-items: center; gap: 12px; flex-shrink: 0; }
+.manual-images { padding: 16px; margin-bottom: 12px; border: 1px solid #dce1e9; border-radius: 6px; background: #f8faff; }
+.manual-images textarea { font: 12px/1.7 Consolas, 'Microsoft YaHei', monospace; }
+.manual-images p { margin: 8px 0 12px; font-size: 12px; line-height: 1.7; color: #788498; }.manual-images .manual-error { color: #b34a45; }
 .result-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
 .result-heading h2 { font-size: 16px; font-weight: 500; }
 .result-heading p { color: #888e9a; font: 12px/1.8 Consolas, 'Microsoft YaHei', monospace; margin-top: 6px; }

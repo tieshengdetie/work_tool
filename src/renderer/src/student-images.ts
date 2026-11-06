@@ -54,6 +54,29 @@ export function tokenIdentity(token: string): { userId: string; userType: string
   } catch { return null }
 }
 
+export function manualStudentImages(text: string): StudentImages {
+  const input = text.trim()
+  if (!input) throw new Error('请粘贴图片地址或图片数据 JSON')
+  let payload: unknown
+  try { payload = JSON.parse(input) } catch {
+    if (input.startsWith('{') || input.startsWith('[')) throw new Error('图片数据 JSON 格式无效')
+    payload = input.split(/\r?\n/).map(url => url.trim()).filter(Boolean)
+  }
+  const data = object(payload)
+  if (Array.isArray(data.student_urls) || Array.isArray(object(data.data).student_urls)) {
+    const result = normalizeStudentImages('data' in data ? data : { code: 10000, data })
+    if (!result.pages.length) throw new Error('图片数据中没有可查看的页面')
+    return result
+  }
+  const urls = typeof payload === 'string' ? [payload] : Array.isArray(payload) ? payload
+    : typeof data.stu_paper_image === 'string' ? [data.stu_paper_image] : data.stu_paper_image
+  if (!Array.isArray(urls) || !urls.length) throw new Error('请提供图片地址、stu_paper_image 或含 student_urls 的图片响应 JSON')
+  if (!urls.every(url => {
+    try { return typeof url === 'string' && ['http:', 'https:'].includes(new URL(url).protocol) } catch { return false }
+  })) throw new Error('每页必须是有效的 HTTP/HTTPS 图片地址，不能省略中间页')
+  return { pages: urls.map((url, index) => ({ index: index + 1, url, correctUrl: url, mergedUrl: '', ocrUrl: '', width: 0, height: 0 })), boxes: [], answerBoxes: [] }
+}
+
 export function normalizeStudentImages(payload: unknown): StudentImages {
   const response = object(payload)
   if (response.code !== 10000) throw new Error(`查询失败：${String(response.msg ?? '接口未返回成功结果')}`)

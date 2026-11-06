@@ -8,10 +8,14 @@ import type { RejudgeRenderInput } from '../machine-judge'
 import { judgeLabel, normalizeJudge } from '../machine-judge'
 import { desktop, unwrap } from '../api'
 import JudgeMarkSymbol from './JudgeMarkSymbol.vue'
+import SingleQuestionRenderer from './SingleQuestionRenderer.vue'
 
 const props = defineProps<{ page: AnswerPage; pageIndex: number; pageCount: number; pageNumbers: number[]; boxes: QuestionBox[]; answerBoxes: AnswerBox[]; renderInput?: RejudgeRenderInput | null }>()
 const emit = defineEmits<{ copy: [id: string]; queryQuestion: [id: string]; changePage: [index: number]; goToPage: [page: number] }>()
-const kind = ref<AnswerImageKind>(defaultImageKind(props.page))
+const kind = ref<AnswerImageKind | 'single-question'>(defaultImageKind(props.page))
+const singleMode = computed(() => kind.value === 'single-question')
+const singleVisited = ref(false)
+const showSingleInput = ref(true)
 const showRejudgeInput = ref(true)
 const rejudgePanelId = useId()
 const zoom = ref(0.5)
@@ -37,8 +41,9 @@ const activeJudgements = computed(() => judgeBlanks.value.filter(blank => blank.
 const detailBlanks = computed(() => judgeBlanks.value.filter(blank => !onlyErrors.value || blank.status !== 'true'))
 const counts = computed(() => ({ correct: judgeBlanks.value.filter(b => b.status === 'true').length, wrong: judgeBlanks.value.filter(b => b.status === 'false').length, partial: judgeBlanks.value.filter(b => b.status === 'partial').length }))
 const unmapped = computed(() => judgeBlanks.value.filter(blank => !blank.rects.length || (blank.page === null ? props.pageCount !== 1 : !props.pageNumbers.includes(blank.page))).length)
-function selectMode(nextKind: AnswerImageKind): void {
+function selectMode(nextKind: AnswerImageKind | 'single-question'): void {
   if (nextKind === 'rejudge') showRejudgeInput.value = kind.value === 'rejudge' ? !showRejudgeInput.value : true
+  if (nextKind === 'single-question') { singleVisited.value = true; showSingleInput.value = singleMode.value ? !showSingleInput.value : true }
   kind.value = nextKind
 }
 function renderResponse(): void {
@@ -46,7 +51,8 @@ function renderResponse(): void {
   try {
     const result = normalizeJudge(JSON.parse(responseText.value))
     judgeResult.value = result; studentIndex.value = 0; selectedBlank.value = ''; expandedDetail.value = ''; showJudgements.value = true; onlyErrors.value = false; showDetails.value = false
-    renderNotice.value = result.limited ? '接口返回 isLimit=1，当前批改结果可能不完整。' : '已将重批结果渲染到当前学生原图。'
+    renderNotice.value = !props.page.url ? '批改结果已解析，请手动载入学生作答原图，或查询图片后渲染。'
+      : result.limited ? '接口返回 isLimit=1，当前批改结果可能不完整。' : '已将重批结果渲染到当前学生原图。'
   } catch (reason) { renderError.value = (reason as Error).message }
 }
 watch(() => props.renderInput, input => {
@@ -95,7 +101,7 @@ const modes: { id: AnswerImageKind; name: string }[] = [
   { id: 'questions', name: '题目框图' },
   { id: 'rejudge', name: '重批渲染' },
 ]
-const source = computed(() => imageFor(props.page, kind.value))
+const source = computed(() => singleMode.value ? '' : imageFor(props.page, kind.value as AnswerImageKind))
 const activeBoxes = computed(() => props.boxes.filter(box => box.page === props.page.index))
 const activeAnswerBoxes = computed(() => props.answerBoxes.filter(box => box.page === props.page.index))
 function overlapsQuestion(box: AnswerBox): boolean {
@@ -118,7 +124,12 @@ const annotationStyle = computed(() => {
       : { bottom: `calc(${(dimensions.value.height - rect.y) / dimensions.value.height * 100}% + 12px)` }),
   }
 })
-watch(() => props.page, () => { zoom.value = 0.5; if (stage.value) stage.value.scrollTo(0, 0) })
+watch(() => props.page, () => {
+  zoom.value = 0.5
+  if (!singleMode.value && !rejudgeMode.value && !imageFor(props.page, kind.value as AnswerImageKind)) kind.value = defaultImageKind(props.page)
+  if (props.page.url && judgeResult.value) renderNotice.value = judgeResult.value.limited ? '接口返回 isLimit=1，当前批改结果可能不完整。' : '已将重批结果渲染到当前学生原图。'
+  if (stage.value) stage.value.scrollTo(0, 0)
+})
 watch(source, () => { loaded.value = false; failed.value = false; natural.value = { width: 0, height: 0 }; if (stage.value) stage.value.scrollTo(0, 0) })
 function imageLoaded(event: Event): void {
   const image = event.target as HTMLImageElement
@@ -152,7 +163,8 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
   <section class="answer-viewer" :class="{ 'is-fullscreen': fullscreen, 'is-rejudge': rejudgeMode }" aria-label="学生图片查看器">
     <div class="viewer-toolbar">
       <div class="image-modes" role="group" aria-label="图片类型">
-        <button v-for="mode in modes" :key="mode.id" :disabled="!imageFor(page, mode.id)" :class="{ active: kind === mode.id }" :aria-pressed="kind === mode.id" :aria-expanded="mode.id === 'rejudge' ? rejudgeMode && showRejudgeInput : undefined" :aria-controls="mode.id === 'rejudge' ? rejudgePanelId : undefined" :title="mode.id === 'rejudge' ? (rejudgeMode && showRejudgeInput ? '收起 JSON 输入区' : '展开 JSON 输入区') : undefined" @click="selectMode(mode.id)">{{ mode.name }}<ChevronDown v-if="mode.id === 'rejudge'" class="rejudge-toggle-chevron" :class="{ expanded: rejudgeMode && showRejudgeInput }" :size="12" aria-hidden="true" /></button>
+        <button v-for="mode in modes" :key="mode.id" :class="{ active: kind === mode.id }" :aria-pressed="kind === mode.id" :aria-expanded="mode.id === 'rejudge' ? rejudgeMode && showRejudgeInput : undefined" :aria-controls="mode.id === 'rejudge' ? rejudgePanelId : undefined" :title="mode.id === 'rejudge' ? (rejudgeMode && showRejudgeInput ? '收起 JSON 输入区' : '展开 JSON 输入区') : undefined" @click="selectMode(mode.id)">{{ mode.name }}<ChevronDown v-if="mode.id === 'rejudge'" class="rejudge-toggle-chevron" :class="{ expanded: rejudgeMode && showRejudgeInput }" :size="12" aria-hidden="true" /></button>
+        <button :class="{ active: singleMode }" :aria-pressed="singleMode" :aria-expanded="singleMode && showSingleInput" :title="singleMode && showSingleInput ? '收起单题 JSON 输入区' : '展开单题 JSON 输入区'" @click="selectMode('single-question')">单题 OCR 与题框<ChevronDown class="rejudge-toggle-chevron" :class="{ expanded: singleMode && showSingleInput }" :size="12" aria-hidden="true" /></button>
       </div>
       <div class="viewer-actions">
         <button class="icon-button" aria-label="缩小图片" :disabled="zoom <= 0.25" @click="changeZoom(-0.25)"><Minus :size="16" /></button>
@@ -174,10 +186,11 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
     <div v-if="boxMode" class="box-toolbar">
       <div class="box-options"><label><input v-model="showBoxes" type="checkbox" /><i class="box-swatch question-swatch" />显示题框与题目编号</label><label><input v-model="showAnswerBoxes" type="checkbox" /><i class="box-swatch answer-swatch" />显示答题框</label><label v-if="rejudgeMode && judgeBlanks.length"><input v-model="showJudgements" type="checkbox" />显示本次批改</label></div><span>本页 {{ activeBoxes.length }} 个题框 · {{ activeAnswerBoxes.length }} 个答题框</span>
     </div>
-    <div class="viewer-body" :class="{ 'with-judgements': rejudgeMode && judgeBlanks.length }">
+    <SingleQuestionRenderer v-if="singleVisited" v-show="singleMode" :zoom="zoom" :show-input="showSingleInput" @zoom="zoom = $event" />
+    <div v-show="!singleMode" class="viewer-body" :class="{ 'with-judgements': rejudgeMode && judgeBlanks.length }">
     <div class="image-stage-shell">
     <div ref="stage" class="image-stage">
-      <div v-if="!source" class="viewer-message"><Scan :size="28" /><p>本页暂无此类图片</p></div>
+      <div v-if="!source" class="viewer-message"><Scan :size="28" /><p>{{ pageCount ? '本页暂无此类图片，可手动载入完整图片响应补充。' : '选择“单题 OCR 与题框”直接粘贴 JSON，或手动载入图片后查看。' }}</p></div>
       <div v-else-if="failed" class="viewer-message error" role="alert"><AlertCircle :size="28" /><p>图片加载失败，请检查网络或重新查询获取最新地址。</p><button class="viewer-text-button" @click="failed = false">重试加载</button></div>
       <template v-else>
         <div v-if="!loaded" class="viewer-message loading"><LoaderCircle :size="24" class="spin" /><p>正在加载图片…</p></div>
@@ -219,7 +232,7 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
       </div>
     </aside>
     </div>
-    <footer class="viewer-footer"><span>第 {{ page.index }} 面<span v-if="dimensions.width"> · {{ dimensions.width }} × {{ dimensions.height }}</span></span><span>双击图片放大 / 还原<span v-if="fullscreen"> · Esc 退出大图</span></span></footer>
+    <footer v-show="!singleMode" class="viewer-footer"><span><template v-if="pageCount">第 {{ page.index }} 面</template><template v-else>尚未载入整卷图片</template><span v-if="dimensions.width"> · {{ dimensions.width }} × {{ dimensions.height }}</span></span><span>双击图片放大 / 还原<span v-if="fullscreen"> · Esc 退出大图</span></span></footer>
   </section>
 </template>
 

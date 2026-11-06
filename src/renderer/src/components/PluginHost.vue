@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { defineAsyncComponent, onMounted, ref } from 'vue'
 import { ArrowLeft, CircleHelp, ExternalLink, LoaderCircle, Play, Save, Settings2 } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import QuestionLookup from './QuestionLookup.vue'
+const CalendarPlugin = defineAsyncComponent(() => import('./CalendarPlugin.vue'))
 
 const props = defineProps<{ id: string; detached?: boolean }>()
 const emit = defineEmits<{ back: []; settings: [] }>()
@@ -22,6 +23,7 @@ function saveResult(): void { void action('result', async () => { unwrap(await d
 function reloadSettings(): void { void action('load', async () => { const value = unwrap(await desktop.pluginGet(props.id, 'settings')) as { note?: string } | null; note.value = value?.note ?? ''; return '已从应用数据存储重新读取' }) }
 function detach(): void { void action('detach', async () => { unwrap(await desktop.openPlugin(props.id)); return '已在独立窗口打开' }) }
 onMounted(async () => {
+  if (props.id !== 'workspace-check') return
   const stored = await desktop.pluginGet(props.id, 'settings')
   if (stored.ok && stored.data && typeof stored.data === 'object') note.value = String((stored.data as { note?: string }).note ?? '')
   const previous = await desktop.pluginGet(props.id, 'last-result')
@@ -31,6 +33,7 @@ onMounted(async () => {
 
 <template>
   <QuestionLookup v-if="props.id === 'question-lookup'" :detached="props.detached" @back="emit('back')" @settings="emit('settings')" />
+  <CalendarPlugin v-else-if="props.id === 'calendar'" :detached="props.detached" @back="emit('back')" />
   <section v-else class="plugin-page">
     <div class="plugin-toolbar"><button v-if="!detached" class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><span v-else>独立应用窗口</span><button v-if="!detached" class="text-button" @click="detach"><ExternalLink :size="14" />独立窗口</button></div>
     <header class="page-heading"><div><h1>工作区连通检查</h1><p>检查应用数据存储与外部数据源查询。</p></div></header>

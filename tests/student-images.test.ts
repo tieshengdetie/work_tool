@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boxPercent, defaultImageKind, extractStudentParams, imageFor, normalizeStudentImages, tokenIdentity } from '../src/renderer/src/student-images'
+import { boxPercent, defaultImageKind, extractStudentParams, imageFor, manualStudentImages, normalizeStudentImages, tokenIdentity } from '../src/renderer/src/student-images'
 
 const payload = {
   code: 10000, data: {
@@ -17,6 +17,27 @@ const payload = {
     ],
   },
 }
+
+describe('手动载入学生图片', () => {
+  it('按输入顺序载入原图，无需查询，并保留完整响应中的图层及坐标', () => {
+    const urls = ['https://images.example/front.jpg?x=1&y=2', 'https://images.example/back.jpg']
+    for (const text of [urls.join('\r\n'), JSON.stringify(urls), JSON.stringify({ stu_paper_image: urls })]) {
+      const images = manualStudentImages(text)
+      expect(images.pages.map(page => [page.index, page.url])).toEqual([[1, urls[0]], [2, urls[1]]])
+      expect(imageFor(images.pages[0], 'rejudge')).toBe(urls[0])
+    }
+    expect(manualStudentImages(JSON.stringify(payload))).toEqual(normalizeStudentImages(payload))
+    expect(manualStudentImages(JSON.stringify(payload.data))).toEqual(normalizeStudentImages(payload))
+  })
+  it('拒绝无效 JSON、空页面和缺页地址，防止翻页坐标错配', () => {
+    expect(() => manualStudentImages('{invalid')).toThrow('JSON')
+    expect(() => manualStudentImages('')).toThrow('请粘贴')
+    expect(() => manualStudentImages('{"student_urls":[]}')).toThrow('没有可查看')
+    expect(() => manualStudentImages('{"stu_paper_image":["https://images.example/a",null]}')).toThrow('不能省略')
+    expect(() => manualStudentImages('javascript:alert(1)')).toThrow('HTTP')
+    expect(() => manualStudentImages('{"question_url":["https://images.example/a"]}')).toThrow('stu_paper_image')
+  })
+})
 
 describe('学生作答图查询', () => {
   it('二维码题卡的正反页题框及父子题答题框均按原图坐标偏移25像素，尺寸不变且不累计偏移', () => {

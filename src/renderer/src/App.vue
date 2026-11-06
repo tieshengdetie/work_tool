@@ -8,6 +8,7 @@ import DatabaseForm from './components/DatabaseForm.vue'
 import PluginHost from './components/PluginHost.vue'
 import PluginSettings from './components/PluginSettings.vue'
 import Launcher from './components/Launcher.vue'
+import PluginIcon from './components/PluginIcon.vue'
 
 const params = new URLSearchParams(location.search)
 const view = params.get('view') ?? 'panel'
@@ -145,8 +146,8 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
       <div class="sidebar-heading"><span>已安装应用 ({{ plugins.length }})</span><button class="icon-button" aria-label="应用说明" @click="about = true"><MoreHorizontal :size="18" /></button></div>
       <div class="installed-list">
         <div v-for="plugin in plugins" :key="plugin.id" class="installed-item" :class="{ active: selectedPlugin === plugin.id }">
-          <button class="installed-open" @click="open(plugin.id)"><span class="app-icon small"><Database :size="20" /></span><span>{{ plugin.name }}</span></button>
-          <button class="icon-button installed-settings" :aria-label="`${plugin.name}的数据源设置`" @click="pluginSettings(plugin.id)"><Settings2 :size="14" /></button>
+          <button class="installed-open" @click="open(plugin.id)"><span class="app-icon small"><PluginIcon :id="plugin.id" :size="20" /></span><span>{{ plugin.name }}</span></button>
+          <button v-if="plugin.externalDatabase" class="icon-button installed-settings" :aria-label="`${plugin.name}的数据源设置`" @click="pluginSettings(plugin.id)"><Settings2 :size="14" /></button>
         </div>
       </div>
       <nav class="main-nav" aria-label="主导航">
@@ -196,7 +197,7 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
         <template v-else-if="page === 'recent'">
           <header class="page-heading"><h1>最近使用</h1><span class="section-meta">最多显示 30 条记录</span></header>
           <div v-if="!shared.history.length" class="empty-state"><Activity :size="31" /><h2>暂无使用记录</h2><p>{{ state.status.connected || usingLocalStorage ? '打开应用后，记录会显示在这里。' : '数据库连接中断，暂时无法保存使用记录。' }}</p><button class="button secondary" @click="navigate(state.status.connected || usingLocalStorage ? 'all' : 'settings')">{{ state.status.connected || usingLocalStorage ? '查看应用' : '配置数据库' }}</button></div>
-          <div v-else class="history-list"><button v-for="item in shared.history" :key="item.id" class="history-row" @click="open(item.pluginId)"><span class="app-icon"><Database :size="22" /></span><span><strong>{{ plugins.find(plugin => plugin.id === item.pluginId)?.name ?? '内置应用' }}</strong><small>{{ item.action }}</small></span><time :datetime="item.createdAt">{{ formatHistoryTime(item.createdAt) }}</time><ChevronRight :size="16" /></button></div>
+          <div v-else class="history-list"><button v-for="item in shared.history" :key="item.id" class="history-row" @click="open(item.pluginId)"><span class="app-icon"><PluginIcon :id="item.pluginId" :size="22" /></span><span><strong>{{ plugins.find(plugin => plugin.id === item.pluginId)?.name ?? '内置应用' }}</strong><small>{{ item.action }}</small></span><time :datetime="item.createdAt">{{ formatHistoryTime(item.createdAt) }}</time><ChevronRight :size="16" /></button></div>
         </template>
 
         <template v-else>
@@ -207,8 +208,8 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
           <header class="tools-heading"><h2>{{ search ? '搜索结果' : page === 'favorites' ? '我的收藏' : '已安装应用' }}<span>{{ filtered.length }}</span></h2><button v-if="state.database && !state.status.connected" class="text-button" :disabled="refreshing" @click="reconnect"><RefreshCw :size="14" :class="{ spin: refreshing }" />重新连接数据库</button><span v-else class="section-meta">本机内置</span></header>
           <div v-if="filtered.length" class="app-list">
             <article v-for="plugin in filtered" :key="plugin.id" class="application-row">
-              <button class="application-open" @click="open(plugin.id)"><span class="app-icon"><Database :size="26" /></span><span class="application-copy"><strong>{{ plugin.name }}</strong><small>{{ plugin.description }}</small></span></button>
-            <div class="application-actions"><button class="icon-button favorite-button" :class="{ starred: shared.favorites.includes(plugin.id) }" :disabled="busy" :aria-label="shared.favorites.includes(plugin.id) ? '取消收藏' : '收藏应用'" title="收藏应用" @click="toggleFavorite(plugin.id)"><Star :size="17" /></button><button class="icon-button" aria-label="在独立窗口打开" title="在独立窗口打开" @click="detachPlugin(plugin.id)"><ExternalLink :size="17" /></button><button class="icon-button" aria-label="应用数据源设置" title="应用数据源设置" @click="pluginSettings(plugin.id)"><Settings2 :size="17" /></button></div>
+              <button class="application-open" @click="open(plugin.id)"><span class="app-icon"><PluginIcon :id="plugin.id" :size="26" /></span><span class="application-copy"><strong>{{ plugin.name }}</strong><small>{{ plugin.description }}</small></span></button>
+            <div class="application-actions"><button class="icon-button favorite-button" :class="{ starred: shared.favorites.includes(plugin.id) }" :disabled="busy" :aria-label="shared.favorites.includes(plugin.id) ? '取消收藏' : '收藏应用'" title="收藏应用" @click="toggleFavorite(plugin.id)"><Star :size="17" /></button><button class="icon-button" aria-label="在独立窗口打开" title="在独立窗口打开" @click="detachPlugin(plugin.id)"><ExternalLink :size="17" /></button><button v-if="plugin.externalDatabase" class="icon-button" aria-label="应用数据源设置" title="应用数据源设置" @click="pluginSettings(plugin.id)"><Settings2 :size="17" /></button></div>
             </article>
           </div>
           <div v-else class="empty-state"><Search v-if="search" :size="31" /><Star v-else :size="31" /><h2>{{ search ? '没有找到相关应用' : '暂无收藏' }}</h2><p>{{ search ? '请试试其他名称或关键词。' : usingLocalStorage ? '点击应用右侧的星标即可收藏，数据会保存在本机。' : '数据库连接中断，暂时无法保存收藏。' }}</p><button class="button secondary" @click="navigate('all')">查看全部应用</button></div>
