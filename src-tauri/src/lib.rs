@@ -29,7 +29,7 @@ pub fn changed(app: &tauri::AppHandle) {
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            windows::show_launcher(app);
+            windows::show_panel(app, None);
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -147,7 +147,7 @@ pub fn run() {
             }
         }
         #[cfg(target_os = "macos")]
-        tauri::RunEvent::Reopen { .. } => windows::show_launcher(app),
+        tauri::RunEvent::Reopen { .. } => windows::show_panel(app, None),
         _ => {}
     });
 }

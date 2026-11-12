@@ -98,6 +98,9 @@ fn build(
     .build()
 }
 pub fn show_panel(app: &AppHandle, page: Option<&str>) {
+    if let Some(launcher) = app.get_webview_window("launcher") {
+        let _ = launcher.hide();
+    }
     if let Some(window) = app.get_webview_window("main") {
         let _ = ensure_visible(&window);
         let _ = window.unminimize();
@@ -177,14 +180,7 @@ pub fn register_shortcut(app: &AppHandle, shortcut: &str) -> AppResult<()> {
     app.global_shortcut()
         .on_shortcut(shortcut, |app, _, event| {
             if event.state == ShortcutState::Pressed {
-                if let Some(window) = app.get_webview_window("launcher") {
-                    if window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false)
-                    {
-                        let _ = window.hide();
-                    } else {
-                        show_launcher(app);
-                    }
-                }
+                show_panel(app, None);
             }
         })
         .map_err(|_error| {
@@ -198,7 +194,7 @@ pub fn setup(
     preferences: &LocalPreferences,
 ) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(WindowState::default());
-    let main = build(app.handle(), "main", "view=panel&page=settings", false)?;
+    let main = build(app.handle(), "main", "view=panel", false)?;
     main.center()?;
     build(app.handle(), "launcher", "view=launcher", false)?;
     let floating = build(app.handle(), "floating", "view=floating", true)?;
@@ -219,8 +215,8 @@ pub fn setup(
     if preferences.floating {
         floating.show()?;
     }
-    show_launcher(app.handle());
-    let open = MenuItem::with_id(app, "open", "打开应用列表", true, None::<&str>)?;
+    show_panel(app.handle(), None);
+    let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "管理中心", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出桌面工具", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
@@ -231,7 +227,7 @@ pub fn setup(
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_launcher(app),
+            "open" => show_panel(app, None),
             "settings" => show_panel(app, Some("settings")),
             "quit" => {
                 app.state::<AppContext>()
@@ -250,7 +246,7 @@ pub fn setup(
                     ..
                 }
             ) {
-                show_launcher(tray.app_handle());
+                show_panel(tray.app_handle(), None);
             }
         })
         .build(app)?;

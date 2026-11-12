@@ -177,7 +177,7 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
               <section class="settings-card">
                 <div class="section-title"><div><h2>桌面与快捷键</h2><p>仅保存在当前电脑。</p></div><span class="pill"><HardDrive :size="13" />本机设置</span></div>
                 <form @submit.prevent="saveLocal">
-                  <label class="field shortcut-field"><span>唤起应用列表快捷键</span><input :value="formatShortcut(localForm.shortcut)" readonly aria-label="唤起应用列表快捷键" placeholder="点击这里，然后按下组合键" @keydown="captureShortcut" /><small>点击输入框，直接按下你要使用的组合键。</small></label>
+                  <label class="field shortcut-field"><span>唤起主界面快捷键</span><input :value="formatShortcut(localForm.shortcut)" readonly aria-label="唤起主界面快捷键" placeholder="点击这里，然后按下组合键" @keydown="captureShortcut" /><small>点击输入框，直接按下你要使用的组合键。</small></label>
                   <button class="text-button reset-shortcut" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button>
                   <label class="tls-option"><input v-model="localForm.floating" type="checkbox" /><span><strong>显示桌面悬浮按钮</strong><small>拖动后自动吸附屏幕边缘，并记住位置。</small></span><Monitor :size="20" /></label>
                   <div class="form-actions"><button class="button primary" type="submit" :disabled="busy">保存设置</button></div>
