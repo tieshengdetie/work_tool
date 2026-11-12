@@ -3,7 +3,7 @@ import { listen } from '@tauri-apps/api/event'
 import type { AppState, DesktopAPI, Result } from '../../shared/types'
 
 export const initialState: AppState = {
-  version: '0.1.41', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
+  version: '0.1.46', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
   database: null, pluginDatabases: {}, storedConnections: [], status: { connected: false, message: '尚未配置应用数据库' }
 }
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<Result<T>> {
@@ -23,7 +23,8 @@ export const desktop: DesktopAPI = {
   machineJudge: (host, requestJson) => call('machine_judge', { host, requestJson }),
   state: () => isTauri() ? call('app_state') : Promise.resolve({ ok: true, data: initialState }),
   launcherState: () => isTauri() ? call('launcher_state') : Promise.resolve({ ok: true, data: { connected: false, favorites: [], recent: [] } }),
-  launchApplication: id => call('launch_application', { id }),
+  launchApplication: (id, text) => call('launch_application', { id, text }),
+  takeJsonInput: () => call('take_json_input'),
   testDatabase: (scope, input) => call('test_database', { scope, input }),
   saveDatabase: (scope, input) => call('save_database', { scope, input }),
   removeDatabase: scope => call('remove_database', { scope }),
@@ -49,6 +50,7 @@ export const desktop: DesktopAPI = {
   onNavigate: callback => subscribe<string>('app:navigate', callback),
   onChanged: callback => subscribe('app:changed', callback),
   onNotice: callback => subscribe<string>('app:notice', callback),
-  onLauncherShown: callback => subscribe('launcher:shown', callback)
+  onLauncherShown: callback => subscribe('launcher:shown', callback),
+  onPluginActivated: callback => subscribe<string>('plugin:activated', callback)
 }
 export function unwrap<T>(result: Result<T>): T { if (!result.ok) throw new Error(result.error); return result.data }

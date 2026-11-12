@@ -5,20 +5,24 @@ import { plugins } from '../../../shared/plugins'
 import type { LauncherState } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
 import LauncherTile from './LauncherTile.vue'
+import { isClipboardJson, maxJsonBytes } from '../json-document'
 
 const management = { id: 'management', name: '管理中心', description: '默认数据库、桌面与快捷键设置' }
 const applications = [management, ...plugins]
 const state = ref<LauncherState>({ connected: false, favorites: [], recent: [] })
 const query = ref('')
+const queryFromClipboard = ref(false)
 const searchInput = ref<HTMLInputElement>()
 const busy = ref(false)
 const error = ref('')
 const expandedRecent = ref(false)
-const matched = computed(() => applications.filter(app => `${app.name} ${app.description}`.includes(query.value.trim())))
+const jsonMatched = computed(() => isClipboardJson(query.value))
+const matched = computed(() => jsonMatched.value ? plugins.filter(plugin => plugin.id === 'json-tools') : applications.filter(app => !(queryFromClipboard.value && app.id === 'json-tools') && `${app.name} ${app.description}`.toLowerCase().includes(query.value.trim().toLowerCase())))
 const recent = computed(() => state.value.recent.flatMap(id => applications.find(app => app.id === id) ?? []).slice(0, expandedRecent.value ? undefined : 9))
 const pinned = computed(() => [management, ...plugins.filter(plugin => state.value.favorites.includes(plugin.id))])
 let disposers: (() => void)[] = []
 let loading = false
+let clipboardRevision = 0
 async function refresh(): Promise<void> {
   if (loading) return
   loading = true
@@ -27,14 +31,24 @@ async function refresh(): Promise<void> {
   finally { loading = false }
 }
 async function shown(): Promise<void> {
-  query.value = ''; error.value = ''; expandedRecent.value = false
+  const revision = ++clipboardRevision
+  query.value = ''; queryFromClipboard.value = false; error.value = ''; expandedRecent.value = false
   await nextTick(); searchInput.value?.focus()
-  await refresh()
+  void refresh()
+  const result = await desktop.readClipboard()
+  if (revision !== clipboardRevision) return
+  if (result.ok && new TextEncoder().encode(result.data).length <= maxJsonBytes) {
+    query.value = result.data; queryFromClipboard.value = true
+    await nextTick(); searchInput.value?.select()
+  }
 }
+function queryEdited(): void { clipboardRevision++; queryFromClipboard.value = false }
+function clearQuery(): void { clipboardRevision++; query.value = ''; queryFromClipboard.value = false; searchInput.value?.focus() }
 async function launch(id: string): Promise<void> {
   if (busy.value) return
   busy.value = true
-  try { unwrap(await desktop.launchApplication(id)) }
+  clipboardRevision++
+  try { unwrap(await desktop.launchApplication(id, id === 'json-tools' && jsonMatched.value ? query.value : undefined)) }
   catch (reason) { error.value = (reason as Error).message }
   finally { busy.value = false }
 }
@@ -46,9 +60,10 @@ async function pin(id: string): Promise<void> {
   finally { busy.value = false }
 }
 function onKey(event: KeyboardEvent): void {
+  if (event.isComposing) return
   if (event.key === 'Escape') {
     event.stopPropagation(); event.preventDefault()
-    if (query.value) { query.value = ''; searchInput.value?.focus() } else void desktop.hide()
+    if (query.value) clearQuery(); else { clipboardRevision++; void desktop.hide() }
     return
   }
   if (event.target === searchInput.value && event.key === 'Enter') {
@@ -80,14 +95,14 @@ onMounted(() => {
   window.addEventListener('focus', refresh)
   void shown()
 })
-onUnmounted(() => { disposers.forEach(dispose => dispose()); window.removeEventListener('focus', refresh) })
+onUnmounted(() => { clipboardRevision++; disposers.forEach(dispose => dispose()); window.removeEventListener('focus', refresh) })
 </script>
 
 <template>
   <main class="launcher-shell" aria-label="应用列表" @keydown="onKey">
     <header class="launcher-searchbar">
-      <input ref="searchInput" v-model="query" aria-label="搜索应用" placeholder="搜索应用" autocomplete="off" spellcheck="false" />
-      <button v-if="query" class="launcher-clear" aria-label="清空搜索" @click="query = ''; searchInput?.focus()"><X :size="17" /></button>
+      <input ref="searchInput" v-model="query" :class="{ 'json-search': jsonMatched }" aria-label="搜索应用" placeholder="搜索应用，或粘贴 JSON" autocomplete="off" spellcheck="false" @input="queryEdited" />
+      <button v-if="query" class="launcher-clear" aria-label="清空搜索" @click="clearQuery"><X :size="17" /></button>
       <button class="launcher-profile" aria-label="打开管理中心" title="管理中心" @click="launch('management')"><Settings2 :size="20" /></button>
       <button class="launcher-close" aria-label="收起应用列表" title="收起" @click="desktop.hide()"><X :size="16" /></button>
     </header>
@@ -108,7 +123,7 @@ onUnmounted(() => { disposers.forEach(dispose => dispose()); window.removeEventL
         </section>
       </template>
       <section v-else class="launcher-section" aria-labelledby="launcher-results">
-        <header class="launcher-section-heading"><h2 id="launcher-results">搜索结果</h2><span>{{ matched.length }} 个应用</span></header>
+        <header class="launcher-section-heading"><h2 id="launcher-results">{{ jsonMatched ? 'JSON 匹配结果' : '搜索结果' }}</h2><span>{{ jsonMatched ? '已识别 JSON · 按回车打开' : `${matched.length} 个应用` }}</span></header>
         <div v-if="matched.length" class="launcher-grid"><LauncherTile v-for="app in matched" :key="app.id" v-bind="app" :pinned="state.favorites.includes(app.id)" :can-pin="state.connected" :busy="busy" @launch="launch" @pin="pin" /></div>
         <p v-else class="launcher-no-results">没有找到相关应用，试试其他关键词。</p>
       </section>
@@ -124,6 +139,7 @@ html.launcher-root, .launcher-body, .launcher-body #app { background: transparen
 .launcher-searchbar input { flex: 1; min-width: 0; height: 39px; padding: 0; border: 0; border-radius: 0; background: transparent; font-size: 22px; font-weight: 300; line-height: 39px; }
 .launcher-searchbar input::placeholder { color: #96979b; }
 .launcher-searchbar input:focus { box-shadow: none; }
+.launcher-searchbar input.json-search { font: 13px/39px Consolas, 'SFMono-Regular', monospace; text-overflow: ellipsis; }
 .launcher-profile { width: 35px; height: 35px; display: grid; place-items: center; border-radius: 50%; color: #4b4e55; background: #e3e3e6; }
 .launcher-profile:hover { background: #d9d9dd; }
 .launcher-clear, .launcher-close { width: 23px; height: 29px; display: grid; place-items: center; color: #8b8b90; border-radius: 5px; padding: 0; }

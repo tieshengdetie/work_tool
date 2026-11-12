@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
+import { JsonNumber } from '../json-document'
 
 type JsonLine = {
   number: number
@@ -25,7 +26,7 @@ const emit = defineEmits<{
 }>()
 
 const collapsedPaths = ref(new Set<string>())
-const isContainer = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object'
+const isContainer = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object' && !(value instanceof JsonNumber)
 const entriesOf = (value: Record<string, unknown> | unknown[]): [string, unknown][] => Array.isArray(value)
   ? value.map((item, index) => [String(index), item])
   : Object.entries(value)
@@ -104,12 +105,14 @@ function toggle(path: string): void {
 }
 
 function primitive(value: unknown): string {
+  if (value instanceof JsonNumber) return value.raw
   if (typeof value === 'string') return JSON.stringify(value)
   if (value === undefined) return 'undefined'
   return JSON.stringify(value)
 }
 
 function valueType(value: unknown): string {
+  if (value instanceof JsonNumber) return 'number'
   if (value === null) return 'null'
   return typeof value
 }

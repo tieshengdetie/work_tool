@@ -179,6 +179,7 @@ svg { flex-shrink: 0; stroke-width: 1.8; }
 .query-result { background: #f6f7fa; border: 1px solid #e3e5eb; border-radius: 5px; margin-top: 18px; max-height: 300px; overflow: auto; }
 .query-result pre { font-size: 14px; line-height: 1.8; padding: 15px; margin: 0; color: #626b88; }
 .detached-shell { height: 100vh; overflow: auto; padding: 24px; background: var(--canvas); }
+.detached-shell.json-shell { padding: 12px; overflow: hidden; }
 .modal-backdrop { position: fixed; inset: 0; background: #14151c60; display: flex; align-items: center; justify-content: center; padding: 24px; z-index: 10; }
 .about-modal { position: relative; background: #fff; width: 430px; border-radius: 10px; padding: 30px; box-shadow: 0 16px 60px #15192626; }
 .modal-close { position: absolute; right: 12px; top: 12px; }

@@ -2,6 +2,10 @@ import type { PluginManifest } from './types'
 
 // 新增内置插件：在这里注册，并在 renderer/components/PluginHost.vue 接入界面。
 export const plugins: PluginManifest[] = [{
+  id: 'json-tools', name: 'JSON 工具',
+  description: '查看、编辑、格式化与压缩 JSON',
+  category: '开发工具', icon: 'json', externalDatabase: false
+}, {
   id: 'calendar', name: '日历',
   description: '查看农历、节气与法定节假日放假调休',
   category: '生活工具', icon: 'calendar', externalDatabase: false
