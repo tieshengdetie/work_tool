@@ -20,7 +20,8 @@ pub fn settings_only(window: &WebviewWindow) -> AppResult<()> {
 }
 pub(crate) fn plugin_access(window: &WebviewWindow, id: &str) -> AppResult<()> {
     assert_plugin(id)?;
-    if window.label() == "main" || window.label() == format!("plugin-{id}") {
+    if window.label() == "main" || window.label() == format!("plugin-{id}")
+        || (id == JSON_PLUGIN_ID && is_json_window(window.label())) {
         Ok(())
     } else {
         Err("不允许访问其他插件的数据".into())
@@ -602,12 +603,13 @@ fn normalize_question_row(value: Value) -> Value {
 
 #[tauri::command]
 pub async fn read_clipboard(app: AppHandle, window: WebviewWindow) -> AppResult<String> {
-    if !matches!(window.label(), "main" | "plugin-question-lookup") {
+    if !matches!(window.label(), "main" | "launcher" | "plugin-question-lookup")
+        && !is_json_window(window.label()) {
         return Err("不允许读取剪贴板".into());
     }
     app.clipboard()
         .read_text()
-        .map_err(|_| "无法读取剪贴板，请手动填写编号".into())
+        .map_err(|_| "无法读取剪贴板，请手动粘贴内容".into())
 }
 #[tauri::command]
 pub async fn save_preferences(

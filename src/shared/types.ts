@@ -33,7 +33,8 @@ export interface DesktopAPI {
   machineJudge(host: string, requestJson: string): Promise<Result<unknown>>
   state(): Promise<Result<AppState>>
   launcherState(): Promise<Result<LauncherState>>
-  launchApplication(id: string): Promise<Result<void>>
+  launchApplication(id: string, text?: string): Promise<Result<void>>
+  takeJsonInput(): Promise<Result<string | null>>
   testDatabase(scope: string, input: DatabaseInput): Promise<Result<string>>
   saveDatabase(scope: string, input: DatabaseInput): Promise<Result<string>>
   removeDatabase(scope: string): Promise<Result<void>>
@@ -60,4 +61,5 @@ export interface DesktopAPI {
   onChanged(callback: () => void): () => void
   onNotice(callback: (message: string) => void): () => void
   onLauncherShown(callback: () => void): () => void
+  onPluginActivated(callback: (id: string) => void): () => void
 }

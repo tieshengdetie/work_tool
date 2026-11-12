@@ -111,10 +111,14 @@ pub fn run() {
             windows::hide_window,
             windows::toggle_panel,
             windows::launch_application,
+            windows::take_json_input,
             windows::drag_start,
             windows::drag_end
         ])
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                windows::forget_json_window(window.app_handle(), window.label());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if matches!(window.label(), "main" | "launcher")
                     && !window

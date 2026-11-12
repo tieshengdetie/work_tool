@@ -4,7 +4,12 @@ use std::collections::BTreeMap;
 pub const PLUGIN_ID: &str = "workspace-check";
 pub const QUESTION_PLUGIN_ID: &str = "question-lookup";
 pub const CALENDAR_PLUGIN_ID: &str = "calendar";
-pub const PLUGIN_IDS: &[&str] = &[PLUGIN_ID, QUESTION_PLUGIN_ID, CALENDAR_PLUGIN_ID];
+pub const JSON_PLUGIN_ID: &str = "json-tools";
+pub fn is_json_window(label: &str) -> bool {
+    label.strip_prefix("plugin-json-tools-")
+        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
+}
+pub const PLUGIN_IDS: &[&str] = &[PLUGIN_ID, QUESTION_PLUGIN_ID, CALENDAR_PLUGIN_ID, JSON_PLUGIN_ID];
 pub type AppResult<T> = Result<T, String>;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +251,7 @@ mod tests {
         assert!(assert_scope("app").is_ok());
         assert!(assert_scope("plugin:workspace-check").is_ok());
         assert!(assert_plugin(CALENDAR_PLUGIN_ID).is_ok());
+        assert!(assert_plugin(JSON_PLUGIN_ID).is_ok());
         assert!(assert_scope("plugin:unknown").is_err());
         assert!(validate_storage_key("settings.v1").is_ok());
         assert!(validate_storage_key("../other-plugin").is_err());

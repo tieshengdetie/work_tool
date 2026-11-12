@@ -77,7 +77,10 @@ function handleNavigate(next: string): void {
   if (next.startsWith('plugin:') && plugins.some(plugin => plugin.id === next.slice(7))) { navigate('all'); open(next.slice(7)) }
   else { navigate(next); if (next === 'settings') settingsTab.value = 'database' }
 }
-function open(id: string): void { selectedPlugin.value = id; pluginSettingsOpen.value = false; void run(async () => { unwrap(await desktop.record(id)) }) }
+function open(id: string): void {
+  if (id === 'json-tools') { detachPlugin(id); return }
+  selectedPlugin.value = id; pluginSettingsOpen.value = false; void run(async () => { unwrap(await desktop.record(id)) })
+}
 function toggleFavorite(id: string): void { void run(async () => { unwrap(await desktop.favorite(id, !shared.value.favorites.includes(id))) }) }
 function detachPlugin(id: string): void { void run(async () => { unwrap(await desktop.openPlugin(id)) }) }
 function pluginSettings(id: string): void { selectedPlugin.value = id; pluginSettingsOpen.value = true; page.value = 'all'; search.value = ''; about.value = false }
@@ -123,7 +126,7 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
     </button>
   </div>
   <Launcher v-else-if="view === 'launcher'" />
-  <div v-else-if="detached" class="detached-shell">
+  <div v-else-if="detached" class="detached-shell" :class="{ 'json-shell': detachedId === 'json-tools' }">
     <PluginHost v-if="plugins.some(plugin => plugin.id === detachedId)" :id="detachedId" detached />
     <div v-else class="empty-state">未知插件</div>
   </div>

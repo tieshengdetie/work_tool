@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { AlertCircle, ArrowLeft, Braces, Check, Clipboard, Copy, ExternalLink, FileJson, Image as ImageIcon, LoaderCircle, Minimize2, Search, Settings2, X } from '@lucide/vue'
+import { AlertCircle, ArrowLeft, Braces, Check, Clipboard, Copy, ExternalLink, Image as ImageIcon, LoaderCircle, Search, Settings2, X } from '@lucide/vue'
 import type { QuestionLookup as Lookup, QuestionQueryMethod, QuestionQueryTarget } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
 import JsonTree from './JsonTree.vue'
+import JsonWorkbench from './JsonWorkbench.vue'
 import StudentAnswerLookup from './StudentAnswerLookup.vue'
 import QueryEnvironmentSwitch from './QueryEnvironmentSwitch.vue'
 import QuestionDatabaseSettings from './QuestionDatabaseSettings.vue'
@@ -48,9 +49,6 @@ const showJudge = ref(false)
 const editorOpen = ref(false)
 const editorText = ref('')
 const editorTitle = ref('JSON 编辑器')
-const editorError = ref('')
-const editorTree = ref<unknown>(null)
-const editorMode = ref<'fold' | 'source'>('fold')
 const copied = ref(false)
 const previewExpanded = ref(false)
 const previewInteracting = ref(false)
@@ -223,11 +221,11 @@ function toggle(key: string): void { expanded.value[key] = !expanded.value[key] 
 function openJsonEditor(value: unknown, key: string): void {
   const formatted = jsonText(value)
   if (!formatted) return
+  if (previewTimer) clearTimeout(previewTimer)
+  hoverPreview.value = null
+  previewInteracting.value = false
   editorText.value = formatted
-  try { editorTree.value = JSON.parse(formatted) } catch { editorTree.value = null }
   editorTitle.value = `${key} · JSON 编辑器`
-  editorError.value = ''
-  editorMode.value = 'fold'
   copied.value = false
   editorOpen.value = true
 }
@@ -235,20 +233,6 @@ function handleCellClick(value: unknown, key: string, id: string): void {
   if (isJsonCell(value)) openJsonEditor(value, key)
   else toggle(id)
 }
-function formatEditor(compact = false): void {
-  try {
-    const parsed = JSON.parse(editorText.value)
-    editorTree.value = parsed
-    editorText.value = JSON.stringify(parsed, null, compact ? 0 : 2)
-    editorError.value = ''
-    // 折叠视图不会呈现压缩后的单行文本，操作完成后切换到源文本方便确认结果。
-    editorMode.value = 'source'
-  } catch (reason) { editorError.value = reason instanceof Error ? `JSON 格式错误：${reason.message}` : 'JSON 格式错误' }
-}
-function updateEditorTree(): void {
-  try { editorTree.value = JSON.parse(editorText.value); editorError.value = '' } catch { /* 编辑过程中允许暂时输入不完整 JSON */ }
-}
-function showEditorPreview(event: MouseEvent, value: unknown, key: string): void { showCellPreview(event, value, key) }
 async function copyText(value: string): Promise<void> {
   try {
     await navigator.clipboard.writeText(value)
@@ -260,11 +244,9 @@ async function copyText(value: string): Promise<void> {
   copied.value = true
   window.setTimeout(() => { copied.value = false }, 1500)
 }
-function copyEditor(): void { void copyText(editorText.value) }
-function closeEditor(): void { editorOpen.value = false; editorError.value = '' }
+function closeEditor(): void { editorOpen.value = false }
 function handleEditorKey(event: KeyboardEvent): void {
   if (event.key === 'Escape' && editorOpen.value) closeEditor()
-  if (event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); formatEditor() }
 }
 function openSettings(): void { connectionSettingsOpen.value = !connectionSettingsOpen.value }
 onMounted(() => {
@@ -319,12 +301,7 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
     <div v-else class="cell-preview-json-content"><JsonTree :key="`${hoverPreview.title}:${hoverPreview.value}`" :value="previewJson" wrap /></div>
   </div>
   <div v-if="editorOpen" class="json-editor-backdrop" role="dialog" aria-modal="true" aria-label="JSON 编辑器">
-    <section class="json-editor-window">
-      <header class="json-editor-header"><div class="json-editor-brand"><span class="json-editor-mark"><FileJson :size="15" /></span><strong>{{ editorTitle }}</strong></div><button class="icon-button" aria-label="关闭 JSON 编辑器" title="关闭" @click="closeEditor"><X :size="18" /></button></header>
-      <div class="json-editor-toolbar"><button class="editor-tool primary" @click="formatEditor()"><Braces :size="15" />格式化 <kbd>Alt + F</kbd></button><button class="editor-tool" @click="formatEditor(true)"><Minimize2 :size="15" />压缩</button><button class="editor-tool" @click="copyEditor"><Check v-if="copied" :size="15" /><Copy v-else :size="15" />{{ copied ? '已复制' : '复制 JSON' }}</button><button class="editor-tool" @click="editorMode = editorMode === 'fold' ? 'source' : 'fold'">{{ editorMode === 'fold' ? '编辑源文本' : '查看折叠' }}</button><span class="editor-hint">点击行号或箭头折叠 JSON 节点</span></div>
-      <div class="json-editor-body"><div v-if="editorMode === 'fold' && editorTree !== null" class="json-editor-fold-view"><JsonTree :value="editorTree" @preview="showEditorPreview" @leave="hideCellPreview" /></div><div v-else class="json-editor-text"><div class="json-line-numbers" aria-hidden="true"><span v-for="line in Math.max(1, editorText.split('\n').length)" :key="line">{{ line }}</span></div><textarea v-model="editorText" class="json-editor-input" spellcheck="false" aria-label="JSON 内容" @input="updateEditorTree" /></div></div>
-      <div v-if="editorError" class="json-editor-error"><AlertCircle :size="15" />{{ editorError }}</div>
-    </section>
+    <JsonWorkbench :initial-text="editorText" :title="editorTitle" closable @close="closeEditor" />
   </div>
 </template>
 
@@ -363,23 +340,5 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
 .preview-copy { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; color: #5364c5; border-radius: 4px; font-size: 12px; }
 .preview-copy:hover { background: #eef0fb; }
 .json-editor-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; padding: 12px; background: #e9ebf1; }
-.json-editor-window { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; background: #fff; border: 1px solid #cfd3df; border-radius: 7px; box-shadow: 0 18px 50px #1b244333; }
-.json-editor-header { display: flex; align-items: center; justify-content: space-between; min-height: 48px; padding: 0 12px; background: #f7f7f8; border-bottom: 1px solid #dfe1e7; }
-.json-editor-brand { display: flex; align-items: center; gap: 9px; color: #2d3038; font-size: 16px; }
-.json-editor-mark { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; color: #fff; background: #30333b; border-radius: 3px; }
-.json-editor-toolbar { display: flex; align-items: center; gap: 5px; min-height: 43px; padding: 0 12px; background: #fbfbfc; border-bottom: 1px solid #e4e5e9; }
-.editor-tool { display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 5px 9px; color: #5b6070; border: 1px solid transparent; border-radius: 4px; font-size: 12px; }
-.editor-tool:hover { color: #3f4fa9; background: #eef0fb; border-color: #dfe3f7; }
-.editor-tool.primary { color: #3459a5; background: #eaf0ff; border-color: #ccd8f2; }
-.editor-tool.primary:hover { color: #294b91; background: #dfe8ff; border-color: #bac9eb; }
-.editor-tool kbd { padding: 1px 4px; color: #888c99; background: #f0f1f4; border-radius: 3px; font: 11px ui-monospace, monospace; }
-.editor-hint { margin-left: auto; color: #9a9da8; font-size: 12px; }
-.json-editor-body { display: flex; flex: 1; min-height: 0; overflow: hidden; background: #fff; }
-.json-editor-fold-view { flex: 1; min-width: 0; overflow: auto; padding: 0 0 32px; background: #fff; }
-.json-editor-text { display: flex; flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
-.json-line-numbers { width: 42px; padding: 12px 9px 12px 0; overflow: hidden; color: #a3a7b2; background: #fafafa; border-right: 1px solid #ececf0; font: 13px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; text-align: right; user-select: none; }
-.json-line-numbers span { display: block; min-height: 22px; }
-.json-editor-input { flex: 1; min-width: 0; min-height: 0; padding: 12px 16px; resize: none; border: 0; outline: 0; color: #353946; background: #fff; font: 13px/1.7 ui-monospace, SFMono-Regular, Consolas, monospace; tab-size: 2; white-space: pre; }
-.json-editor-error { display: flex; align-items: center; gap: 7px; padding: 9px 13px; color: #a45c55; background: #fff3f1; border-top: 1px solid #f0d5d0; font-size: 12px; }
 @media (max-width: 680px) { .lookup-field { grid-template-columns: 120px minmax(0, 1fr); } }
 </style>
