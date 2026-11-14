@@ -4,22 +4,24 @@ import { ArrowLeft, ExternalLink } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import { isClipboardJson } from '../json-document'
 import JsonWorkbench from './JsonWorkbench.vue'
-defineProps<{ detached?: boolean }>()
+const props = defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{ back: [] }>()
 const input = ref({ key: 0, text: '' }), error = ref('')
 let editRevision = 0, disposed = false
 let inputTask = Promise.resolve()
-// 每个独立窗口只读取自己的启动内容。
+// 独立窗口读取本次传入的内容，应用中心直接读取剪贴板。
 function activate(): void {
-  void desktop.record('json-tools').then(result => { if (!disposed && !result.ok) error.value = result.error })
+  if (props.detached) void desktop.record('json-tools').then(result => { if (!disposed && !result.ok) error.value = result.error })
   inputTask = inputTask.then(async () => {
     if (disposed) return
     const revision = editRevision
-    const pending = await desktop.takeJsonInput()
-    if (disposed || revision !== editRevision) return
-    if (!pending.ok) { error.value = pending.error; return }
-    if (pending.data !== null) {
-      input.value = { key: input.value.key + 1, text: pending.data }; error.value = ''; return
+    if (props.detached) {
+      const pending = await desktop.takeJsonInput()
+      if (disposed || revision !== editRevision) return
+      if (!pending.ok) { error.value = pending.error; return }
+      if (pending.data !== null) {
+        input.value = { key: input.value.key + 1, text: pending.data }; error.value = ''; return
+      }
     }
     if (input.value.key > 0 || editRevision > 0) return
     const value = await desktop.readClipboard()

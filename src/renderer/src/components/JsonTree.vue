@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { JsonNumber } from '../json-document'
 
@@ -17,15 +17,20 @@ type JsonLine = {
   itemCount?: number
   comma?: boolean
   arrayItem?: boolean
+  path?: string[]
 }
 
-const props = defineProps<{ value: unknown; wrap?: boolean }>()
+const props = defineProps<{ value: unknown; wrap?: boolean; editable?: boolean }>()
 const emit = defineEmits<{
   preview: [event: MouseEvent, value: unknown, key: string]
   leave: []
+  edit: [path: string[], raw: string, type: string]
+  add: [path: string[], rawKey: string, rawValue: string]
+  rename: [path: string[], raw: string]
 }>()
 
 const collapsedPaths = ref(new Set<string>())
+const pending = ref<{ afterPath: string[]; parentPath: string[]; depth: number } | null>(null)
 const isContainer = (value: unknown): value is Record<string, unknown> | unknown[] => value !== null && typeof value === 'object' && !(value instanceof JsonNumber)
 const entriesOf = (value: Record<string, unknown> | unknown[]): [string, unknown][] => Array.isArray(value)
   ? value.map((item, index) => [String(index), item])
@@ -52,7 +57,7 @@ function buildLines(value: unknown): JsonLine[] {
     const fieldKey = label ?? inheritedFieldKey
     const comma = path !== 'root' && !isLast
     if (!isContainer(current)) {
-      output.push({ number: counter.value, depth, kind: 'primitive', label, value: current, fieldKey, comma, arrayItem: parentIsArray })
+      output.push({ number: counter.value, depth, kind: 'primitive', label, value: current, fieldKey, comma, arrayItem: parentIsArray, path: path === 'root' ? [] : path.split('.').slice(1) })
       counter.value += 1
       return
     }
@@ -75,6 +80,8 @@ function buildLines(value: unknown): JsonLine[] {
       itemCount: entries.length,
       comma,
       arrayItem: parentIsArray,
+      value: current,
+      path: path === 'root' ? [] : path.split('.').slice(1),
     })
 
     if (collapsed) {
@@ -117,6 +124,54 @@ function valueType(value: unknown): string {
   return typeof value
 }
 
+function editValue(line: JsonLine, event: Event): void {
+  const target = event.currentTarget as HTMLElement
+  emit('edit', line.path ?? [], target.textContent ?? '', valueType(line.value))
+}
+
+function finishEdit(event: KeyboardEvent, line: JsonLine): void {
+  if (event.key === 'Enter') {
+    event.preventDefault()
+    const target = event.currentTarget as HTMLElement
+    if (line.label !== undefined && !line.arrayItem) {
+      pending.value = { afterPath: line.path ?? [], parentPath: (line.path ?? []).slice(0, -1), depth: line.depth }
+      void nextTick(() => document.querySelector<HTMLElement>('[aria-label="新字段名"]')?.focus())
+    }
+    target.blur()
+  }
+}
+
+function finishKey(event: KeyboardEvent, line: JsonLine): void {
+  if (event.key === 'Enter') { event.preventDefault(); (event.currentTarget as HTMLElement).blur() }
+}
+
+function renameKey(line: JsonLine, event: Event): void {
+  const target = event.currentTarget as HTMLElement
+  emit('rename', line.path ?? [], target.textContent ?? '')
+}
+
+function samePath(left: string[], right: string[]): boolean { return left.length === right.length && left.every((part, index) => part === right[index]) }
+function pendingEnter(event: KeyboardEvent, target: 'key' | 'value'): void {
+  if (event.key !== 'Enter') return
+  event.preventDefault()
+  const row = (event.currentTarget as HTMLElement).closest('.json-pending-line')
+  if (target === 'key') row?.querySelector<HTMLElement>('[aria-label="新字段值"]')?.focus()
+  else {
+    const key = row?.querySelector<HTMLElement>('[aria-label="新字段名"]')?.textContent ?? ''
+    const value = row?.querySelector<HTMLElement>('[aria-label="新字段值"]')?.textContent ?? ''
+    emit('add', pending.value?.parentPath ?? [], key, value); pending.value = null
+  }
+}
+function pendingBlur(): void {
+  const key = document.querySelector<HTMLElement>('[aria-label="新字段名"]')?.textContent
+  const value = document.querySelector<HTMLElement>('[aria-label="新字段值"]')?.textContent
+  if (!key && !value) pending.value = null
+}
+
+function previewImage(event: MouseEvent, line: JsonLine): void {
+  if (imageValue(line.value, line.fieldKey)) emit('preview', event, line.value, line.fieldKey || '图片')
+}
+
 function keyText(line: JsonLine): string {
   if (line.label === undefined || line.arrayItem) return ''
   return `${JSON.stringify(line.label)}:`
@@ -130,7 +185,8 @@ function imageValue(value: unknown, key: string): boolean {
 
 <template>
   <div class="json-code-editor" :class="{ 'json-wrap': wrap }" role="document" aria-label="JSON 内容">
-    <div v-for="line in lines" :key="`${line.number}-${line.nodeId ?? line.kind}`" class="json-code-line">
+    <template v-for="line in lines" :key="`${line.number}-${line.nodeId ?? line.kind}`">
+    <div class="json-code-line">
       <button
         class="json-line-gutter"
         :class="{ 'is-foldable': !!line.nodeId }"
@@ -147,13 +203,13 @@ function imageValue(value: unknown, key: string): boolean {
 
       <div class="json-code-content" :style="{ paddingLeft: `${line.depth * 18}px` }">
         <template v-if="line.kind === 'container'">
-          <span v-if="keyText(line)" class="json-syntax-key">{{ JSON.stringify(line.label) }}<span class="json-syntax-colon">:</span></span>
+          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event, line)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
           <span class="json-syntax-punctuation">{{ line.opening }}</span>
           <template v-if="line.collapsed">
             <span class="json-syntax-folded"> … {{ line.itemCount }} 项 </span>
             <span class="json-syntax-punctuation">{{ line.closing }}</span>
           </template>
-          <span v-if="line.collapsed && line.comma" class="json-syntax-punctuation">,</span>
+          <span v-if="line.collapsed && (line.comma || pending && samePath(pending.afterPath, line.path ?? []))" class="json-syntax-punctuation">,</span>
         </template>
 
         <template v-else-if="line.kind === 'close'">
@@ -161,17 +217,23 @@ function imageValue(value: unknown, key: string): boolean {
         </template>
 
         <template v-else>
-          <span v-if="keyText(line)" class="json-syntax-key">{{ JSON.stringify(line.label) }}<span class="json-syntax-colon">:</span></span>
+          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event, line)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
+          <span v-if="props.editable" class="json-editable-value" :class="[`json-type-${valueType(line.value)}`, { 'json-editable-image': imageValue(line.value, line.fieldKey) }]" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑 ${line.fieldKey || '值'}`" @blur="editValue(line, $event)" @keydown="finishEdit($event, line)" @mouseenter="previewImage($event, line)" @mouseleave="emit('leave')">{{ primitive(line.value) }}</span>
           <span
-            v-if="imageValue(line.value, line.fieldKey)"
+            v-else-if="imageValue(line.value, line.fieldKey)"
             class="json-syntax-value json-syntax-image"
             @mouseenter="emit('preview', $event, line.value, line.fieldKey || '图片')"
             @mouseleave="emit('leave')"
           >{{ primitive(line.value) }}</span>
-          <span v-else class="json-syntax-value" :class="`json-type-${valueType(line.value)}`">{{ primitive(line.value) }}</span><span v-if="line.comma" class="json-syntax-punctuation">,</span>
+          <span v-else class="json-syntax-value" :class="`json-type-${valueType(line.value)}`">{{ primitive(line.value) }}</span><span v-if="line.comma || pending && samePath(pending.afterPath, line.path ?? [])" class="json-syntax-punctuation">,</span>
         </template>
       </div>
     </div>
+    <div v-if="pending && samePath(pending.afterPath, line.path ?? [])" class="json-code-line json-pending-line">
+      <span class="json-line-gutter json-pending-gutter" aria-hidden="true"><span class="json-fold-icon-space" /><span class="json-line-number" /></span>
+      <div class="json-code-content" :style="{ paddingLeft: `${pending.depth * 18}px` }"><span class="json-editable-key json-pending-key" contenteditable="true" spellcheck="false" role="textbox" aria-label="新字段名" @keydown="pendingEnter($event, 'key')" @blur="pendingBlur"></span><span class="json-syntax-colon">: </span><span class="json-editable-value json-pending-value" contenteditable="true" spellcheck="false" role="textbox" aria-label="新字段值" @keydown="pendingEnter($event, 'value')" @blur="pendingBlur"></span></div>
+    </div>
+    </template>
   </div>
 </template>
 
@@ -267,6 +329,34 @@ function imageValue(value: unknown, key: string): boolean {
 .json-syntax-value {
   color: #1768b2;
 }
+
+.json-editable-value {
+  display: inline-block;
+  min-width: 1ch;
+  padding: 0 1px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  outline: 0;
+  background: transparent;
+  font: inherit;
+  color: #1768b2;
+  white-space: pre;
+}
+
+.json-editable-value:focus {
+  border-bottom-color: #8aa4d6;
+  background: #f2f6ff;
+}
+
+.json-editable-key { display: inline-block; border-bottom: 1px solid transparent; outline: 0; }
+.json-editable-key:focus { border-bottom-color: #d58b98; background: #fff3f4; }
+.json-pending-key, .json-pending-value { min-width: 1ch; }
+
+.json-editable-value.json-type-string { color: #0068c9; }
+.json-editable-value.json-type-number { color: #1264a5; }
+.json-editable-value.json-type-boolean { color: #834eaa; }
+.json-editable-value.json-type-null { color: #818b99; }
+.json-editable-image { cursor: zoom-in; text-decoration: underline; text-decoration-color: #74a6d1; text-underline-offset: 2px; }
 
 .json-type-string {
   color: #0068c9;

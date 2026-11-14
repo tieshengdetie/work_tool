@@ -12,6 +12,7 @@ export interface PluginManifest { id: string; name: string; description: string;
 export interface HistoryItem { id: number; pluginId: string; action: string; createdAt: string }
 export interface SharedState { favorites: string[]; history: HistoryItem[] }
 export interface LauncherState { connected: boolean; favorites: string[]; recent: string[] }
+export interface CalendarSchedule { id: string; date: string; title: string; time: string; endTime: string; notes: string }
 export type QuestionQueryTarget = 'processed' | 'judge' | 'both'
 export type QuestionQueryMethod = 'api' | 'database'
 export type QueryEnvironment = 'test' | 'production'
@@ -30,6 +31,7 @@ export interface AppState {
 }
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 export interface DesktopAPI {
+  calendarUpdateSchedule(date: string, expected: CalendarSchedule | null, event: CalendarSchedule | null): Promise<Result<CalendarSchedule[]>>
   machineJudge(host: string, requestJson: string): Promise<Result<unknown>>
   state(): Promise<Result<AppState>>
   launcherState(): Promise<Result<LauncherState>>

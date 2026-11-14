@@ -218,6 +218,25 @@ impl DatabaseManager {
         .map_err(db_error)?;
         Ok(result.map(|v| v.0).unwrap_or(Value::Null))
     }
+    pub async fn calendar_update_schedule(
+        &mut self, key: &str, date: &str,
+        expected: Option<&crate::calendar_schedule::Schedule>, event: Option<&crate::calendar_schedule::Schedule>,
+    ) -> AppResult<Value> {
+        self.check().await?;
+        let pool = self.app_pool()?;
+        let mut tx = pool.begin().await.map_err(db_error)?;
+        // 先确保月份行存在，再锁行，避免两台设备同时新增时覆盖彼此的日程。
+        sqlx::query("INSERT IGNORE INTO wt_plugin_data (plugin_id, data_key, value) VALUES ('calendar', ?, JSON_ARRAY())")
+            .bind(key).execute(&mut *tx).await.map_err(db_error)?;
+        let current: sqlx::types::Json<Value> = sqlx::query_scalar(
+            "SELECT value FROM wt_plugin_data WHERE plugin_id = 'calendar' AND data_key = ? FOR UPDATE",
+        ).bind(key).fetch_one(&mut *tx).await.map_err(db_error)?;
+        let result = crate::calendar_schedule::update(current.0, date, expected, event)?;
+        sqlx::query("UPDATE wt_plugin_data SET value = ? WHERE plugin_id = 'calendar' AND data_key = ?")
+            .bind(sqlx::types::Json(&result)).bind(key).execute(&mut *tx).await.map_err(db_error)?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(result)
+    }
     pub async fn set(&mut self, id: &str, key: &str, value: Value) -> AppResult<()> {
         if value.to_string().len() > 1024 * 1024 {
             return Err("单条插件数据不能超过 1 兆字节".into());

@@ -38,3 +38,13 @@ export function jsonTreeValue(text: string): unknown {
   const source = parts.map(token => /^-?\d/.test(token) ? JSON.stringify(marker + token) : token).join('')
   return JSON.parse(source, (_key, value: unknown) => typeof value === 'string' && value.startsWith(marker) ? new JsonNumber(value.slice(marker.length)) : value)
 }
+
+/** 将保留大整数字面量的树重新序列化为合法 JSON。 */
+export function jsonTreeText(value: unknown): string {
+  if (value instanceof JsonNumber) return value.raw
+  if (value === null || typeof value === 'boolean' || typeof value === 'number') return JSON.stringify(value)
+  if (typeof value === 'string') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(jsonTreeText).join(',')}]`
+  if (value && typeof value === 'object') return `{${Object.entries(value).map(([key, item]) => `${JSON.stringify(key)}:${jsonTreeText(item)}`).join(',')}}`
+  return 'null'
+}

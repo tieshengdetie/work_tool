@@ -78,7 +78,6 @@ function handleNavigate(next: string): void {
   else { navigate(next); if (next === 'settings') settingsTab.value = 'database' }
 }
 function open(id: string): void {
-  if (id === 'json-tools') { detachPlugin(id); return }
   selectedPlugin.value = id; pluginSettingsOpen.value = false; void run(async () => { unwrap(await desktop.record(id)) })
 }
 function toggleFavorite(id: string): void { void run(async () => { unwrap(await desktop.favorite(id, !shared.value.favorites.includes(id))) }) }

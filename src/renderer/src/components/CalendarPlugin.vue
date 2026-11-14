@@ -5,6 +5,10 @@ import { desktop, unwrap } from '../api'
 import { almanac, calendarDay, dateKey, dateParts, maxYear, minYear, monthGrid, monthHolidays, monthLength, nextHoliday, periodDays, periodName, periodRange, shiftDays, shortDate, todayKey, weekdays } from '../calendar'
 import { holidayNames, holidayYears } from '../calendar-holidays'
 import type { HolidayName, HolidayPeriod } from '../calendar-holidays'
+import type { CalendarSchedule } from '../../../shared/types'
+import { companyRestDay } from '../calendar'
+import { useCalendarSchedules } from '../use-calendar-schedules'
+import CalendarAgenda from './CalendarAgenda.vue'
 
 defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{ back: [] }>()
@@ -14,6 +18,9 @@ const holiday = ref<HolidayName | ''>(''), scope = ref<'month' | 'year'>('month'
 const error = ref(''), grid = ref<HTMLElement>()
 const years = Array.from({ length: maxYear - minYear + 1 }, (_, i) => minYear + i)
 const weeks = computed(() => monthGrid(year.value, month.value))
+const visibleMonths = computed(() => [...new Set(weeks.value.flat().map(cell => cell.key.slice(0, 7)))])
+const agenda = ref<InstanceType<typeof CalendarAgenda>>()
+const { ready, busy: scheduleBusy, error: scheduleError, showCompanyRest, counts, dayEvents, refresh: refreshSchedules, save: saveSchedule, toggleCompanyRest } = useCalendarSchedules(visibleMonths, selected)
 const day = computed(() => calendarDay(selected.value))
 const folk = computed(() => almanac(selected.value))
 const official = computed(() => holidayYears[year.value])
@@ -49,6 +56,23 @@ function choosePeriod(period: HolidayPeriod): void {
 function dayTitle(key: string): string {
   const info = calendarDay(key)
   return `${info.year}年${info.month}月${info.day}日 星期${weekdays[info.weekday]}，农历${info.lunarFull}${info.festivals.length ? `，${info.festivals.join('、')}` : ''}${info.term ? `，${info.term}` : ''}${info.holiday ? `，${periodName(info.holiday.period)}${info.holiday.kind === 'rest' ? '放假' : '调休上班'}` : ''}${key === today.value ? '，今天' : ''}`
+}
+function companyBadge(key: string): boolean { return showCompanyRest.value && !calendarDay(key).holiday && companyRestDay(key) }
+function scheduleTitle(key: string): string {
+  return `${dayTitle(key)}${companyBadge(key) ? '，公司大小周休息' : ''}${counts.value[key] ? `，${counts.value[key]}项日程` : ''}`
+}
+async function selectDay(key: string, keepHoliday: boolean): Promise<void> {
+  showDate(key, keepHoliday)
+  await nextTick(); agenda.value?.openDate()
+}
+async function updateSchedule(expected: CalendarSchedule | null, event: CalendarSchedule | null): Promise<void> {
+  const date = (event ?? expected)!.date
+  if (await saveSchedule(expected, event) && selected.value === date) agenda.value?.finish()
+}
+async function changeCompanyRest(event: Event): Promise<void> {
+  const checkbox = event.target as HTMLInputElement
+  await toggleCompanyRest(checkbox.checked)
+  checkbox.checked = showCompanyRest.value
 }
 async function moveFocus(event: KeyboardEvent, key: string): Promise<void> {
   const info = calendarDay(key)
@@ -89,25 +113,28 @@ onUnmounted(() => clearInterval(timer))
         </div>
         <button class="today-button" @click="showDate(today)">今天</button>
       </div>
+      <div class="company-rest-controls"><label><input type="checkbox" role="switch" aria-label="显示大小周休息标识" :checked="showCompanyRest" :disabled="!ready || scheduleBusy" @change="changeCompanyRest" /><span>显示大小周休息</span></label><small>周六单号双休、双号单休 · 官方调休优先</small></div>
       <div ref="grid" class="calendar-grid" role="grid" :aria-label="`${year}年${month}月日历`">
         <div class="calendar-weekdays" role="row"><span v-for="(label, index) in weekdays" :key="label" role="columnheader" :class="{ weekend: index > 4 }">{{ label }}</span></div>
         <div v-for="(week, index) in weeks" :key="index" class="calendar-week" role="row">
           <div v-for="cell in week" :key="cell.key" role="gridcell" :aria-selected="selected === cell.key" class="calendar-cell">
-            <button class="calendar-day" :class="{ outside: cell.month !== month, weekend: cell.weekday > 4, rest: cell.holiday?.kind === 'rest', work: cell.holiday?.kind === 'work', selected: selected === cell.key, 'is-today': today === cell.key, festival: cell.festivals.length || cell.term, 'holiday-match': holiday && cell.holiday?.period.names.includes(holiday) }" :disabled="cell.year < minYear || cell.year > maxYear" :data-date="cell.key" :tabindex="selected === cell.key ? 0 : -1" :aria-label="dayTitle(cell.key)" :aria-current="cell.key === today ? 'date' : undefined" :title="dayTitle(cell.key)" @click="showDate(cell.key, Boolean(holiday && cell.holiday?.period.names.includes(holiday)))" @keydown="moveFocus($event, cell.key)">
+            <button class="calendar-day" :class="{ outside: cell.month !== month, weekend: cell.weekday > 4, rest: cell.holiday?.kind === 'rest', work: cell.holiday?.kind === 'work', selected: selected === cell.key, 'is-today': today === cell.key, 'company-rest-day': companyBadge(cell.key), 'has-schedules': counts[cell.key], festival: cell.festivals.length || cell.term, 'holiday-match': holiday && cell.holiday?.period.names.includes(holiday) }" :disabled="cell.year < minYear || cell.year > maxYear" :data-date="cell.key" :tabindex="selected === cell.key ? 0 : -1" :aria-label="scheduleTitle(cell.key)" :aria-current="cell.key === today ? 'date' : undefined" :title="scheduleTitle(cell.key)" @click="selectDay(cell.key, Boolean(holiday && cell.holiday?.period.names.includes(holiday)))" @keydown="moveFocus($event, cell.key)">
               <span v-if="cell.holiday" class="calendar-badge" :class="cell.holiday.kind">{{ cell.holiday.kind === 'rest' ? '休' : '班' }}</span>
-              <span class="day-number">{{ cell.day }}</span><span class="day-label">{{ cell.label }}</span><i v-if="cell.key === today" class="today-dot" aria-hidden="true" />
+              <span v-else-if="companyBadge(cell.key)" class="calendar-badge company-rest" title="公司大小周休息">休</span>
+              <span class="day-number">{{ cell.day }}</span><span class="day-label">{{ cell.label }}</span><span v-if="counts[cell.key]" class="schedule-marker" aria-hidden="true"><i />{{ counts[cell.key] > 9 ? '9+' : counts[cell.key] }}</span><i v-if="cell.key === today" class="today-dot" aria-hidden="true" />
             </button>
           </div>
         </div>
       </div>
-      <div class="calendar-legend"><span><i class="legend-rest">休</i>放假</span><span><i class="legend-work">班</i>调休上班</span><span><i class="legend-today" />今天</span><small>周一为一周起点</small></div>
+      <div class="calendar-legend"><span><i class="legend-rest">休</i>放假</span><span><i class="legend-work">班</i>调休上班</span><span v-if="showCompanyRest"><i class="legend-company">休</i>公司休息</span><span><i class="legend-schedule" />有日程</span><span><i class="legend-today" />今天</span><small>周一为一周起点</small></div>
       <div class="calendar-details" aria-live="polite">
         <div class="day-detail-heading"><span>{{ day.year }}年{{ day.month }}月{{ day.day }}日 · 星期{{ weekdays[day.weekday] }}</span><span v-if="day.holiday" class="day-status" :class="day.holiday.kind">{{ periodName(day.holiday.period) }} · {{ day.holiday.kind === 'rest' ? '放假' : '调休上班' }}</span><span v-else-if="day.festivals.length || day.term" class="day-festival">{{ [...day.festivals, day.term].filter(Boolean).join(' · ') }}</span></div>
-        <div class="day-almanac"><div class="lunar-date"><strong>{{ day.lunarFull }}</strong><small>{{ day.ganzhi }}</small></div><div class="almanac-lines" aria-label="黄历民俗参考"><p :title="folk.yi"><b class="yi">宜</b><span>{{ folk.yi }}</span></p><p :title="folk.ji"><b class="ji">忌</b><span>{{ folk.ji }}</span></p><small>黄历民俗参考</small></div></div>
+        <p v-if="companyBadge(selected)" class="company-day-note">公司大小周休息 · {{ day.weekday === 5 ? '周六日期为单号，本周双休' : '周日休息' }}</p><div class="day-almanac"><div class="lunar-date"><strong>{{ day.lunarFull }}</strong><small>{{ day.ganzhi }}</small></div><div class="almanac-lines" aria-label="黄历民俗参考"><p :title="folk.yi"><b class="yi">宜</b><span>{{ folk.yi }}</span></p><p :title="folk.ji"><b class="ji">忌</b><span>{{ folk.ji }}</span></p><small>黄历民俗参考</small></div></div>
         <button v-if="upcoming" class="holiday-countdown" @click="choosePeriod(upcoming.period)"><Clock3 :size="14" /><span v-if="upcoming.ongoing">{{ periodName(upcoming.period) }}假期中 · 至 {{ shortDate(upcoming.period.end) }}</span><span v-else>距离 {{ dateParts(upcoming.period.start)[0] }}年{{ periodName(upcoming.period) }}假期还有 <b>{{ upcoming.days }}</b> 天</span><ChevronRight :size="15" /></button>
         <p v-else class="countdown-empty"><Clock3 :size="14" />暂无已收录的后续假期安排</p>
       </div>
     </section>
+    <CalendarAgenda ref="agenda" :date="selected" :events="dayEvents" :ready="ready" :busy="scheduleBusy" :error="scheduleError" @save="updateSchedule" @reload="refreshSchedules" />
     <section class="holiday-panel" aria-label="假期安排">
       <header><h2>{{ scope === 'month' ? `${year}年${month}月` : `${year}年` }}假期安排</h2><div class="holiday-scope" role="group" aria-label="假期范围"><button :aria-pressed="scope === 'month'" :class="{ active: scope === 'month' }" @click="scope = 'month'">本月</button><button :aria-pressed="scope === 'year'" :class="{ active: scope === 'year' }" @click="scope = 'year'">全年</button></div></header>
       <div v-if="periods.length" class="holiday-list"><button v-for="period in periods" :key="period.start" class="holiday-entry" @click="choosePeriod(period)"><span class="holiday-entry-main"><strong>{{ periodName(period) }}</strong><span>{{ periodRange(period) }}<b>{{ periodDays(period) }}天</b></span><small>{{ period.workdays.length ? `调休上班：${period.workdays.map(shortDate).join('、')}` : '无需调休上班' }}</small></span><ChevronRight :size="17" /></button></div>
@@ -119,6 +146,8 @@ onUnmounted(() => clearInterval(timer))
 </template>
 
 <style scoped>
+.company-rest-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 4px 2px 13px; }.company-rest-controls label { display: flex; align-items: center; gap: 7px; color: #59746f; font-size: 12px; }.company-rest-controls input { appearance: none; position: relative; width: 30px; height: 17px; border: 0; border-radius: 12px; background: #ccd5df; cursor: pointer; transition: background .15s; }.company-rest-controls input::after { content: ''; position: absolute; top: 3px; left: 3px; width: 11px; height: 11px; border-radius: 50%; background: #fff; transition: transform .15s; }.company-rest-controls input:checked { background: #55a28c; }.company-rest-controls input:checked::after { transform: translateX(13px); }.company-rest-controls input:focus-visible { outline: 2px solid #6da995; outline-offset: 3px; }.company-rest-controls input:disabled { opacity: .5; cursor: wait; }.company-rest-controls small { color: #97a3b2; font-size: 10px; }.calendar-day.company-rest-day:not(.selected) { background: #f0f9f4; }.calendar-badge.company-rest { background: #55a28c; }.calendar-legend { flex-wrap: wrap; }.legend-company { display: grid; place-items: center; width: 15px; height: 15px; border-radius: 3px; color: #fff; background: #55a28c; font-size: 10px; }.legend-schedule { width: 5px; height: 5px; border-radius: 50%; background: #8a6bc0; }.schedule-marker { position: absolute; bottom: 1px; right: 3px; display: inline-flex; align-items: center; gap: 2px; font: 9px/1.2 'Segoe UI', sans-serif; color: #8364b6; }.schedule-marker i { width: 4px; height: 4px; border-radius: 50%; background: #9478c3; }.company-day-note { margin: 0 0 9px; font-size: 11px; color: #589781; }
+
 .calendar-page { --cal-blue: #4b64ff; --cal-red: #f23c49; --cal-ink: #24314a; max-width: 840px; margin: 0 auto; color: var(--cal-ink); }
 .calendar-page .page-heading { margin-bottom: 22px; }.calendar-page .page-heading h1 { font-size: 26px; font-weight: 600; letter-spacing: 1px; }.calendar-page .page-heading p { font-size: 13px; }.calendar-region { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #73829a; }
 .calendar-card { padding: 18px 20px 16px; border: 1px solid #dce6ff; border-radius: 18px; background: linear-gradient(180deg, #edf9ff 0, #fff 100px); box-shadow: 0 4px 24px #657ba008; }

@@ -6324,7 +6324,7 @@ dependencies = [
 
 [[package]]
 name = "worktool"
-version = "0.1.46"
+version = "0.1.54"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

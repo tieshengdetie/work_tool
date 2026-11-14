@@ -7,6 +7,13 @@ import { desktop, initialState } from '../src/renderer/src/api'
 
 beforeEach(() => { vi.resetAllMocks(); mocks.isTauri.mockReturnValue(true) })
 describe('Tauri 界面桥接', () => {
+  it('日程修改传递原记录，以便后端检查并发编辑冲突', async () => {
+    mocks.invoke.mockResolvedValue([])
+    const expected = { id: 'schedule-1', date: '2026-11-13', title: '会议', time: '', endTime: '', notes: '' }
+    const event = { ...expected, title: '更新会议' }
+    await desktop.calendarUpdateSchedule(expected.date, expected, event)
+    expect(mocks.invoke).toHaveBeenCalledWith('calendar_update_schedule', { date: expected.date, expected, event })
+  })
   it('public 批改只传入 host 和原始请求，不传入认证信息', async () => {
     mocks.invoke.mockResolvedValue({ code: 10000, data: { judges: [] } })
     const body = '{"student_id":18446744073709551615}'

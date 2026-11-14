@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatJson, isClipboardJson, JsonNumber, jsonTreeValue, maxJsonBytes } from '../src/renderer/src/json-document'
+import { formatJson, isClipboardJson, JsonNumber, jsonTreeText, jsonTreeValue, maxJsonBytes } from '../src/renderer/src/json-document'
 
 describe('独立 JSON 文档', () => {
   it('只自动识别合法对象和数组，排除纯数字编号、字符串和其他标量', () => {
@@ -32,5 +32,9 @@ describe('独立 JSON 文档', () => {
     expect(result.escaped).toBe('__worktool_json_number___43')
     expect(((result.array as JsonNumber[])[0]).raw).toBe('-0')
     expect(jsonTreeValue('null')).toBeNull()
+  })
+  it('编辑树节点后可重新生成 JSON，并保留大整数原文', () => {
+    const value = jsonTreeValue('{"id":18446744073709551615,"ok":true,"items":[1,"文本"]}')
+    expect(jsonTreeText(value)).toBe('{"id":18446744073709551615,"ok":true,"items":[1,"文本"]}')
   })
 })

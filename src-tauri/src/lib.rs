@@ -1,4 +1,5 @@
 mod commands;
+mod calendar_schedule;
 mod database;
 mod floating;
 mod local;
@@ -97,6 +98,7 @@ pub fn run() {
             commands::favorite,
             commands::record,
             commands::plugin_get,
+            calendar_schedule::calendar_update_schedule,
             commands::plugin_set,
             commands::plugin_query,
             commands::question_query,

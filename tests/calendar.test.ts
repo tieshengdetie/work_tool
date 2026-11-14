@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { almanac, calendarDay, daysBetween, holidayOn, monthGrid, monthHolidays, nextHoliday, periodDays, shiftDays, todayKey } from '../src/renderer/src/calendar'
+import { almanac, calendarDay, companyRestDay, daysBetween, holidayOn, monthGrid, monthHolidays, nextHoliday, periodDays, shiftDays, todayKey } from '../src/renderer/src/calendar'
 import { holidayYears } from '../src/renderer/src/calendar-holidays'
 
 describe('日历与官方放假调休', () => {
+  it('公司大小周按周六日期单双号计算，周日休息，官方调休优先', () => {
+    for (const key of ['2026-11-07', '2026-11-21', '2026-11-08', '2026-11-15', '2026-10-31', '2026-11-01']) expect(companyRestDay(key)).toBe(true)
+    for (const key of ['2026-11-14', '2026-11-28', '2026-11-13', '2026-12-12']) expect(companyRestDay(key)).toBe(false)
+    expect(companyRestDay('2026-05-09')).toBe(false) // 单号周六，但官方调休上班。
+    expect(companyRestDay('2026-02-23')).toBe(true) // 工作日法定连休。
+    expect(companyRestDay('2028-01-01')).toBe(true) // 未收录年份仍按公司规则计算。
+    expect(companyRestDay('2028-01-08')).toBe(false)
+  })
   it('按国务院通知收录 2025—2027 年，放假和调休日期不冲突且不重复', () => {
     for (const [year, restDays, workDays] of [[2025, 28, 5], [2026, 33, 6], [2027, 29, 5]]) {
       const entries = holidayYears[year].periods

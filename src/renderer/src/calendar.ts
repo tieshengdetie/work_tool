@@ -31,6 +31,13 @@ export function holidayOn(key: string): { kind: 'rest' | 'work'; period: Holiday
   }
   return null
 }
+export function companyRestDay(key: string): boolean {
+  // 公司大小周按周六的公历日期单双号计算，每月重算；官方调休安排优先。
+  const official = holidayOn(key)
+  if (official) return official.kind === 'rest'
+  const date = new Date(timestamp(key)), weekday = date.getUTCDay()
+  return weekday === 0 || weekday === 6 && date.getUTCDate() % 2 === 1
+}
 export function monthHolidays(year: number, month: number, name: HolidayName | '' = ''): HolidayPeriod[] {
   const start = dateKey(year, month, 1), end = dateKey(year, month, monthLength(year, month))
   return (holidayYears[year]?.periods ?? []).filter(period => (!name || period.names.includes(name)) && (
