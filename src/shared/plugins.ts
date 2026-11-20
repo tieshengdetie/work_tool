@@ -2,6 +2,10 @@ import type { PluginManifest } from './types'
 
 // 新增内置插件：在这里注册，并在 renderer/components/PluginHost.vue 接入界面。
 export const plugins: PluginManifest[] = [{
+  id: 'authenticator', name: '身份验证器',
+  description: '离线生成动态验证码，导入二维码与加密备份',
+  category: '安全工具', icon: 'shield', externalDatabase: false
+}, {
   id: 'json-tools', name: 'JSON 工具',
   description: '查看、编辑、格式化与压缩 JSON',
   category: '开发工具', icon: 'json', externalDatabase: false
@@ -11,7 +15,7 @@ export const plugins: PluginManifest[] = [{
   category: '生活工具', icon: 'calendar', externalDatabase: false
 }, {
   id: 'question-lookup', name: '题目数据查询',
-  description: '查询题目处理、判题数据与学生作答图片',
+  description: '查询题目、学生作答图片与任务学生列表',
   category: '数据查询', icon: 'database', externalDatabase: true
 }, {
   id: 'workspace-check', name: '工作区连通检查',

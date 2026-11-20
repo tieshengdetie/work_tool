@@ -1,5 +1,7 @@
-mod commands;
+mod authenticator;
+mod authenticator_commands;
 mod calendar_schedule;
+mod commands;
 mod database;
 mod floating;
 mod local;
@@ -7,6 +9,7 @@ mod machine_judge;
 mod models;
 mod query;
 mod student_images;
+mod task_queries;
 mod windows;
 
 use database::DatabaseManager;
@@ -41,6 +44,9 @@ pub fn run() {
             let directory = std::env::var_os("WORKTOOL_TEST_CONFIG_DIR")
                 .map(std::path::PathBuf::from)
                 .unwrap_or(directory);
+            app.manage(authenticator_commands::AuthenticatorContext(
+                std::sync::Mutex::new(authenticator::AuthenticatorStore::new(directory.clone())),
+            ));
             let local = LocalStore::open(directory).map_err(std::io::Error::other)?;
             let preferences = local.preferences();
             app.manage(AppContext {
@@ -88,6 +94,16 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            authenticator_commands::authenticator_snapshot,
+            authenticator_commands::authenticator_add,
+            authenticator_commands::authenticator_import_uri,
+            authenticator_commands::authenticator_import_qr,
+            authenticator_commands::authenticator_cancel_migration,
+            authenticator_commands::authenticator_update,
+            authenticator_commands::authenticator_delete,
+            authenticator_commands::authenticator_copy,
+            authenticator_commands::authenticator_backup,
+            authenticator_commands::authenticator_restore,
             commands::app_state,
             commands::test_database,
             commands::save_database,
@@ -105,12 +121,19 @@ pub fn run() {
             student_images::student_api_profile,
             student_images::save_student_api,
             student_images::student_image_query,
+            task_queries::task_base_info,
+            task_queries::task_grade_detail,
+            task_queries::task_resources,
+            task_queries::task_study_report,
             machine_judge::machine_judge,
             commands::read_clipboard,
             commands::plugin_connection,
             commands::save_preferences,
+            windows::set_shortcut_recording,
             windows::open_plugin,
             windows::hide_window,
+            windows::window_activity,
+            windows::launcher_ready,
             windows::toggle_panel,
             windows::launch_application,
             windows::take_json_input,
@@ -118,22 +141,26 @@ pub fn run() {
             windows::drag_end
         ])
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Focused(false)) && window.label() == "main" {
+                windows::stop_shortcut_recording(window.app_handle());
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                if window.label() == "main" { windows::stop_shortcut_recording(window.app_handle()); }
                 windows::forget_json_window(window.app_handle(), window.label());
             }
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if matches!(window.label(), "main" | "launcher")
-                    && !window
-                        .state::<AppContext>()
-                        .quitting
-                        .load(Ordering::Relaxed)
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
+            // Use the event's focus state: querying native focus/minimization in
+            // this callback can still return the old state during restoration.
+            match event {
+                tauri::WindowEvent::Focused(active) => {
+                    let _ = window.emit("window:activity", *active);
                 }
+                tauri::WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
+                    let _ = window.emit("window:activity", false);
+                }
+                _ => {}
             }
             if matches!(event, tauri::WindowEvent::Focused(false)) && window.label() == "launcher" {
-                let _ = window.hide();
+                windows::launcher_blurred(window.app_handle());
             }
             if matches!(
                 event,

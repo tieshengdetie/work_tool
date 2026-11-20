@@ -1,14 +1,18 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onDeactivated, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, Braces, Check, Clipboard, Copy, Minimize2, Trash2, X } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import { formatJson, jsonTreeText, jsonTreeValue } from '../json-document'
 import JsonTree from './JsonTree.vue'
 import JsonImagePreview from './JsonImagePreview.vue'
+import { registerJsonEditor } from '../json-session'
 
-const props = withDefaults(defineProps<{ initialText?: string; title?: string; closable?: boolean }>(), { initialText: '', title: 'JSON 工具', closable: false })
+const props = withDefaults(defineProps<{ initialText?: string; title?: string; closable?: boolean; initialDirty?: boolean }>(), { initialText: '', title: 'JSON 工具', closable: false, initialDirty: false })
 const emit = defineEmits<{ close: []; edit: [] }>()
 const text = ref(''), error = ref('')
+const dirty = ref(props.initialDirty)
+const stopGuard = registerJsonEditor(() => dirty.value && Boolean(text.value.trim()))
+defineExpose({ getText: () => text.value })
 const tree = ref<unknown>(null), valid = ref(false), copied = ref(false), treeKey = ref(0)
 const source = ref<HTMLTextAreaElement>(), gutter = ref<HTMLElement>()
 const preview = ref<{ url: string; x: number; y: number } | null>(null)
@@ -24,13 +28,14 @@ function load(value: string): void {
   if (validate()) text.value = formatJson(value)
 }
 watch(() => props.initialText, load, { immediate: true })
-function edited(): void { pasteRevision++; copied.value = false; emit('edit'); validate() }
+function edited(): void { pasteRevision++; copied.value = false; dirty.value = true; emit('edit'); validate() }
 function format(compact = false): void {
   preview.value = null
   if (!validate()) return
   text.value = formatJson(text.value, compact); copied.value = false
 }
 async function paste(): Promise<void> {
+  dirty.value = true
   emit('edit')
   const revision = ++pasteRevision
   try { const value = unwrap(await desktop.readClipboard()); if (revision === pasteRevision) load(value) }
@@ -56,7 +61,7 @@ function getAtPath(root: unknown, path: string[]): any {
   path.forEach(key => { current = current?.[key] })
   return current
 }
-function commitTree(): void { text.value = formatJson(jsonTreeText(tree.value)); validate() }
+function commitTree(): void { dirty.value = true; text.value = formatJson(jsonTreeText(tree.value)); emit('edit'); validate() }
 function editValue(path: string[], raw: string, _type: string): void {
   let value: unknown
   try {
@@ -103,7 +108,8 @@ function keydown(event: KeyboardEvent): void {
 function showPreview(event: MouseEvent, value: unknown): void {
   if (typeof value === 'string') preview.value = { url: value, x: event.clientX, y: event.clientY }
 }
-onUnmounted(() => { pasteRevision++; clearTimeout(copyTimer) })
+onUnmounted(() => { stopGuard(); pasteRevision++; clearTimeout(copyTimer) })
+onDeactivated(() => { preview.value = null; clearTimeout(copyTimer); copied.value = false })
 </script>
 
 <template>

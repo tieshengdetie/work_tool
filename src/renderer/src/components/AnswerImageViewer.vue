@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, useId, watch } from 'vue'
 import { AlertCircle, ChevronDown, ChevronLeft, ChevronRight, Clipboard, Copy, LoaderCircle, Maximize2, Minus, Play, Plus, Scan, Search, X } from '@lucide/vue'
 import type { AnswerPage, QuestionBox, AnswerBox, AnswerImageKind } from '../student-images'
 import { boxPercent, defaultImageKind, imageFor } from '../student-images'
@@ -156,6 +156,8 @@ onMounted(() => {
   if (stage.value) observer.observe(stage.value)
   window.addEventListener('keydown', escape, true)
 })
+onActivated(() => { if (stage.value) observer?.observe(stage.value); window.addEventListener('keydown', escape, true) })
+onDeactivated(() => { observer?.disconnect(); window.removeEventListener('keydown', escape, true) })
 onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keydown', escape, true) })
 </script>
 

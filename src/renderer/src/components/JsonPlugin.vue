@@ -1,12 +1,15 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, onUnmounted, ref } from 'vue'
 import { ArrowLeft, ExternalLink } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import { isClipboardJson } from '../json-document'
 import JsonWorkbench from './JsonWorkbench.vue'
+import { takeJsonDraft, rememberJsonDraft } from '../json-session'
 const props = defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{ back: [] }>()
 const input = ref({ key: 0, text: '' }), error = ref('')
+const workbench = ref<InstanceType<typeof JsonWorkbench>>()
+const restoredDraft = ref(false)
 let editRevision = 0, disposed = false
 let inputTask = Promise.resolve()
 // 独立窗口读取本次传入的内容，应用中心直接读取剪贴板。
@@ -31,8 +34,13 @@ function activate(): void {
   })
 }
 onMounted(() => {
+  if (!props.detached) {
+    const draft = takeJsonDraft()
+    if (draft !== null) { restoredDraft.value = true; input.value = { key: 1, text: draft }; editRevision++ }
+  }
   activate()
 })
+onBeforeUnmount(() => { if (!props.detached && editRevision > 0) rememberJsonDraft(workbench.value?.getText() ?? '') })
 onUnmounted(() => { disposed = true })
 async function detach(): Promise<void> {
   try { unwrap(await desktop.openPlugin('json-tools')) } catch (reason) { error.value = (reason as Error).message }
@@ -43,7 +51,7 @@ async function detach(): Promise<void> {
   <section class="plugin-page json-plugin-page" aria-label="JSON 工具插件">
     <div v-if="!detached" class="plugin-toolbar"><button class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><button class="text-button" @click="detach"><ExternalLink :size="14" />独立窗口</button></div>
     <p v-if="error" class="inline-message error" role="alert">{{ error }}</p>
-    <JsonWorkbench :key="input.key" :initial-text="input.text" @edit="editRevision++" />
+    <JsonWorkbench ref="workbench" :key="input.key" :initial-text="input.text" :initial-dirty="restoredDraft" @edit="editRevision++" />
   </section>
 </template>
 

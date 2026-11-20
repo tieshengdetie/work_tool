@@ -5,11 +5,21 @@ pub const PLUGIN_ID: &str = "workspace-check";
 pub const QUESTION_PLUGIN_ID: &str = "question-lookup";
 pub const CALENDAR_PLUGIN_ID: &str = "calendar";
 pub const JSON_PLUGIN_ID: &str = "json-tools";
+pub const AUTHENTICATOR_PLUGIN_ID: &str = "authenticator";
 pub fn is_json_window(label: &str) -> bool {
-    label.strip_prefix("plugin-json-tools-")
-        .is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit()))
+    label
+        .strip_prefix("plugin-json-tools-")
+        .is_some_and(|suffix| {
+            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
+        })
 }
-pub const PLUGIN_IDS: &[&str] = &[PLUGIN_ID, QUESTION_PLUGIN_ID, CALENDAR_PLUGIN_ID, JSON_PLUGIN_ID];
+pub const PLUGIN_IDS: &[&str] = &[
+    PLUGIN_ID,
+    QUESTION_PLUGIN_ID,
+    CALENDAR_PLUGIN_ID,
+    JSON_PLUGIN_ID,
+    AUTHENTICATOR_PLUGIN_ID,
+];
 pub type AppResult<T> = Result<T, String>;
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]

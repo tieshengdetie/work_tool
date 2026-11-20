@@ -2,9 +2,10 @@
 import { defineAsyncComponent, onMounted, ref } from 'vue'
 import { ArrowLeft, CircleHelp, ExternalLink, LoaderCircle, Play, Save, Settings2 } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
-import QuestionLookup from './QuestionLookup.vue'
+const QuestionLookup = defineAsyncComponent(() => import('./QuestionLookup.vue'))
 const CalendarPlugin = defineAsyncComponent(() => import('./CalendarPlugin.vue'))
 const JsonPlugin = defineAsyncComponent(() => import('./JsonPlugin.vue'))
+const AuthenticatorPlugin = defineAsyncComponent(() => import('./AuthenticatorPlugin.vue'))
 
 const props = defineProps<{ id: string; detached?: boolean }>()
 const emit = defineEmits<{ back: []; settings: [] }>()
@@ -36,6 +37,7 @@ onMounted(async () => {
   <QuestionLookup v-if="props.id === 'question-lookup'" :detached="props.detached" @back="emit('back')" @settings="emit('settings')" />
   <CalendarPlugin v-else-if="props.id === 'calendar'" :detached="props.detached" @back="emit('back')" />
   <JsonPlugin v-else-if="props.id === 'json-tools'" :detached="props.detached" @back="emit('back')" />
+  <AuthenticatorPlugin v-else-if="props.id === 'authenticator'" :detached="props.detached" @back="emit('back')" />
   <section v-else class="plugin-page">
     <div class="plugin-toolbar"><button v-if="!detached" class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><span v-else>独立应用窗口</span><button v-if="!detached" class="text-button" @click="detach"><ExternalLink :size="14" />独立窗口</button></div>
     <header class="page-heading"><div><h1>工作区连通检查</h1><p>检查应用数据存储与外部数据源查询。</p></div></header>

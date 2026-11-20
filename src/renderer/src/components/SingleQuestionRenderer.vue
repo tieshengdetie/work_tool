@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { AlertCircle, ChevronLeft, ChevronRight, Clipboard, LoaderCircle, Play, Scan } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import { normalizeSingleQuestion } from '../single-question'
@@ -35,6 +35,8 @@ onMounted(() => {
   if (stage.value) observer.observe(stage.value)
 })
 onBeforeUnmount(() => observer?.disconnect())
+onActivated(() => { if (stage.value) observer?.observe(stage.value) })
+onDeactivated(() => observer?.disconnect())
 </script>
 
 <template>

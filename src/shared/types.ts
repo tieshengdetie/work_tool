@@ -30,7 +30,24 @@ export interface AppState {
   status: { connected: boolean; message: string }
 }
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string }
+export interface AuthenticatorInput { issuer: string; account: string; secret: string; algorithm: string; digits: number; period: number }
+export interface AuthenticatorUpdate extends Omit<AuthenticatorInput, 'secret'> { id: string; pinned: boolean }
+export interface AuthenticatorAccount extends AuthenticatorUpdate { code: string; validUntil: number }
+export interface AuthenticatorMigrationProgress { received: number; total: number; missing: number[]; expiresAt: number }
+export interface AuthenticatorSnapshot { accounts: AuthenticatorAccount[]; nowMs: number; migration?: AuthenticatorMigrationProgress | null }
+export interface AuthenticatorImportReport { added: number; duplicates: number; migration?: AuthenticatorMigrationProgress | null }
 export interface DesktopAPI {
+  authenticatorSnapshot(): Promise<Result<AuthenticatorSnapshot>>
+  authenticatorAdd(input: AuthenticatorInput): Promise<Result<AuthenticatorImportReport>>
+  authenticatorImportUri(uri: string): Promise<Result<AuthenticatorImportReport>>
+  authenticatorImportQr(source: 'file' | 'clipboard'): Promise<Result<AuthenticatorImportReport | null>>
+  authenticatorCancelMigration(): Promise<Result<void>>
+  authenticatorUpdate(input: AuthenticatorUpdate): Promise<Result<void>>
+  authenticatorDelete(id: string): Promise<Result<void>>
+  authenticatorCopy(id: string): Promise<Result<void>>
+  authenticatorBackup(password: string): Promise<Result<boolean>>
+  authenticatorRestore(password: string, replaceExisting?: boolean): Promise<Result<AuthenticatorImportReport | null>>
+  onAuthenticatorChanged(callback: () => void): () => void
   calendarUpdateSchedule(date: string, expected: CalendarSchedule | null, event: CalendarSchedule | null): Promise<Result<CalendarSchedule[]>>
   machineJudge(host: string, requestJson: string): Promise<Result<unknown>>
   state(): Promise<Result<AppState>>
@@ -52,10 +69,19 @@ export interface DesktopAPI {
   studentApiProfile(environment?: QueryEnvironment): Promise<Result<StudentApiProfile>>
   saveStudentApi(input: StudentApiInput, environment?: QueryEnvironment): Promise<Result<void>>
   studentImageQuery(scanReqId: string, homeworkId: string, environment?: QueryEnvironment): Promise<Result<unknown>>
+  taskBaseInfo(taskId: string, environment?: QueryEnvironment): Promise<Result<unknown>>
+  taskGradeDetail(taskId: string, classId: string, classType: number, studentName: string, environment?: QueryEnvironment): Promise<Result<unknown>>
+  taskResources(taskId: string, studentId: string, environment?: QueryEnvironment): Promise<Result<unknown>>
+  taskStudyReport(taskId: string, studentId: string, resourceId: string, environment?: QueryEnvironment): Promise<Result<unknown>>
   readClipboard(): Promise<Result<string>>
   savePreferences(value: LocalPreferences): Promise<Result<void>>
+  setShortcutRecording(active: boolean): Promise<Result<void>>
+  onShortcutCaptured(callback: (shortcut: string) => void): () => void
   openPlugin(id: string): Promise<Result<void>>
   hide(): Promise<Result<void>>
+  windowActivity(): Promise<Result<boolean>>
+  launcherReady(): Promise<Result<void>>
+  onWindowActivity(callback: (active: boolean) => void): () => void
   togglePanel(): Promise<Result<void>>
   dragStart(): Promise<Result<void>>
   dragEnd(): Promise<Result<void>>

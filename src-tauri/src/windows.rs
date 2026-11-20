@@ -1,13 +1,18 @@
 use crate::{
     commands::settings_only,
     floating::{self, Rect, Screen},
-    models::{assert_plugin, is_json_window, AppResult, LocalPreferences, Position, JSON_PLUGIN_ID},
+    models::{
+        assert_plugin, is_json_window, AppResult, LocalPreferences, Position, JSON_PLUGIN_ID,
+    },
     AppContext,
 };
-use std::{collections::BTreeMap, sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Mutex,
-}};
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
+    },
+};
 use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
@@ -15,7 +20,7 @@ use tauri::{
     AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder,
 };
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 struct DragSession {
     id: u64,
@@ -27,9 +32,12 @@ struct DragSession {
 #[derive(Default)]
 struct WindowState {
     json_windows: JsonWindows,
+    shortcut_recording: AtomicBool,
     drag: Mutex<Option<DragSession>>,
     suppress_click: AtomicBool,
     snap_generation: AtomicU64,
+    launcher_generation: AtomicU64,
+    launcher_loading: AtomicBool,
     screen: Mutex<Option<(i32, i32)>>,
 }
 #[derive(Default)]
@@ -62,7 +70,9 @@ fn show_json_window(app: &AppHandle, input: Option<String>) -> AppResult<()> {
         }
         Ok(())
     })();
-    if result.is_err() { state.json_windows.take(&label); }
+    if result.is_err() {
+        state.json_windows.take(&label);
+    }
     result
 }
 pub fn forget_json_window(app: &AppHandle, label: &str) {
@@ -90,7 +100,11 @@ fn build(
         label,
         WebviewUrl::App(format!("index.html?{query}").into()),
     )
-    .title(if is_json_window(label) { "JSON 工具" } else { "桌面工具" })
+    .title(if is_json_window(label) {
+        "JSON 工具"
+    } else {
+        "桌面工具"
+    })
     .inner_size(
         if floating {
             64.0
@@ -130,30 +144,63 @@ fn build(
     .resizable(!floating && !launcher)
     .maximizable(!floating && !launcher)
     .shadow(!floating)
-    .focused(!floating)
+    .focused(!floating && !launcher)
     .visible(false)
     .visible_on_all_workspaces(floating)
     .on_navigation(move |url| url.as_str().starts_with(&format!("{origin}/")))
     .build()
 }
 pub fn show_panel(app: &AppHandle, page: Option<&str>) {
-    if let Some(launcher) = app.get_webview_window("launcher") {
-        let _ = launcher.hide();
-    }
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = ensure_visible(&window);
-        let _ = window.unminimize();
-        let _ = window.show();
-        let _ = window.set_focus();
-        if let Some(page) = page {
-            let _ = window.emit("app:navigate", page);
+    let handle = app.clone();
+    let page = page.map(str::to_owned);
+    let _ = app.run_on_main_thread(move || {
+        dismiss_launcher(&handle);
+        let existing = handle.get_webview_window("main");
+        let created = existing.is_none();
+        let query = match page.as_deref() {
+            Some("settings") => "view=panel&page=settings".to_owned(),
+            Some(page) if page.starts_with("plugin:") && assert_plugin(&page[7..]).is_ok() => {
+                format!("view=panel&plugin={}", &page[7..])
+            }
+            _ => "view=panel".to_owned(),
+        };
+        let window = existing.or_else(|| build(&handle, "main", &query, false).ok());
+        if let Some(window) = window {
+            if created {
+                let _ = window.center();
+            }
+            let _ = ensure_visible(&window);
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            if let Some(page) = page.filter(|_| !created) {
+                let _ = window.emit("app:navigate", page);
+            }
         }
-    }
+    });
 }
 pub fn show_launcher(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("launcher") else {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || show_launcher_now(&handle));
+}
+fn show_launcher_now(app: &AppHandle) {
+    app.state::<WindowState>()
+        .launcher_generation
+        .fetch_add(1, Ordering::Relaxed);
+    let existing = app.get_webview_window("launcher");
+    let created = existing.is_none();
+    if created {
+        app.state::<WindowState>()
+            .launcher_loading
+            .store(true, Ordering::Relaxed);
+    }
+    let Some(window) = existing.or_else(|| build(app, "launcher", "view=launcher", false).ok())
+    else {
         return;
     };
+    if created {
+        let _ = window.center();
+    }
     if let Some(floating) = app.get_webview_window("floating") {
         if let (Ok(position), Ok(size), Ok(Some(monitor))) = (
             floating.outer_position(),
@@ -194,10 +241,105 @@ pub fn show_launcher(app: &AppHandle) {
         }
     }
     let _ = ensure_visible(&window);
+    // A freshly created popup is shown by launcher_ready after Vue has mounted.
+    if app
+        .state::<WindowState>()
+        .launcher_loading
+        .load(Ordering::Relaxed)
+    {
+        return;
+    }
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
     let _ = window.emit("launcher:shown", ());
+}
+pub fn launcher_blurred(app: &AppHandle) {
+    if !app
+        .state::<WindowState>()
+        .launcher_loading
+        .load(Ordering::Relaxed)
+    {
+        if let Some(window) = app.get_webview_window("launcher") {
+            if !window.is_focused().unwrap_or(false) {
+                dismiss_launcher(app);
+            }
+        }
+    }
+}
+#[tauri::command]
+pub async fn launcher_ready(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "launcher" {
+        return Err("不允许的窗口操作".into());
+    }
+    app.state::<WindowState>()
+        .launcher_generation
+        .fetch_add(1, Ordering::Relaxed);
+    window.show().map_err(|_| "无法显示应用列表")?;
+    window.set_focus().map_err(|_| "无法激活应用列表")?;
+    app.state::<WindowState>()
+        .launcher_loading
+        .store(false, Ordering::Relaxed);
+    let _ = window.emit("window:activity", true);
+    Ok(())
+}
+// Allow the initiating IPC response to finish, then release the popup's WebView.
+// Reopening invalidates this dismissal so a rapid second hotkey stays open.
+pub fn dismiss_launcher(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("launcher") else {
+        return;
+    };
+    let generation = app
+        .state::<WindowState>()
+        .launcher_generation
+        .fetch_add(1, Ordering::Relaxed)
+        + 1;
+    let _ = window.emit("window:activity", false);
+    let _ = window.hide();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if handle
+                .state::<WindowState>()
+                .launcher_generation
+                .load(Ordering::Relaxed)
+                == generation
+                && !window.is_visible().unwrap_or(false)
+            {
+                let _ = window.destroy();
+            }
+        });
+    });
+}
+pub fn set_floating(app: &AppHandle, preferences: &LocalPreferences) -> tauri::Result<()> {
+    if !preferences.floating {
+        if let Some(window) = app.get_webview_window("floating") {
+            let state = app.state::<WindowState>();
+            state.snap_generation.fetch_add(1, Ordering::Relaxed);
+            *state.drag.lock().unwrap() = None;
+            window.destroy()?;
+        }
+        return Ok(());
+    }
+    if let Some(window) = app.get_webview_window("floating") {
+        return window.show();
+    }
+    let floating = build(app, "floating", "view=floating", true)?;
+    floating.set_size(LogicalSize::new(64.0, 64.0))?;
+    if let Some(position) = &preferences.position {
+        floating.set_position(PhysicalPosition::new(position.x, position.y))?;
+    } else if let Some(monitor) = floating.primary_monitor()? {
+        let area = monitor.work_area();
+        let size = floating.outer_size()?;
+        floating.set_position(PhysicalPosition::new(
+            area.position.x + area.size.width as i32 - size.width as i32,
+            area.position.y + (area.size.height as f64 * 0.6) as i32,
+        ))?;
+    }
+    let _ = snap(app);
+    floating.show()
 }
 fn ensure_visible(window: &WebviewWindow) -> tauri::Result<()> {
     let position = window.outer_position()?;
@@ -216,10 +358,24 @@ fn ensure_visible(window: &WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 pub fn register_shortcut(app: &AppHandle, shortcut: &str) -> AppResult<()> {
+    let label = shortcut.to_owned();
     app.global_shortcut()
-        .on_shortcut(shortcut, |app, _, event| {
+        .on_shortcut(shortcut, move |app, _, event| {
             if event.state == ShortcutState::Pressed {
-                show_panel(app, None);
+                // Windows consumes registered key combinations before the WebView sees them.
+                // During recording, deliver the existing combination to the input instead.
+                if let Some(main) = app.get_webview_window("main") {
+                    if app
+                        .state::<WindowState>()
+                        .shortcut_recording
+                        .load(Ordering::Relaxed)
+                        && main.is_focused().unwrap_or(false)
+                    {
+                        let _ = main.emit("shortcut:captured", &label);
+                        return;
+                    }
+                }
+                show_launcher(app);
             }
         })
         .map_err(|_error| {
@@ -228,32 +384,35 @@ pub fn register_shortcut(app: &AppHandle, shortcut: &str) -> AppResult<()> {
             "快捷键无效或已被其他应用占用，请换一个组合".into()
         })
 }
+pub fn parse_shortcut(value: &str) -> AppResult<Shortcut> {
+    value
+        .parse()
+        .map_err(|_| "快捷键格式不正确，请重新按下组合键".into())
+}
+pub fn stop_shortcut_recording(app: &AppHandle) {
+    app.state::<WindowState>()
+        .shortcut_recording
+        .store(false, Ordering::Relaxed);
+}
+#[tauri::command]
+pub fn set_shortcut_recording(
+    app: AppHandle,
+    window: WebviewWindow,
+    active: bool,
+) -> AppResult<()> {
+    settings_only(&window)?;
+    let active = active && window.is_focused().map_err(|_| "无法读取窗口焦点")?;
+    app.state::<WindowState>()
+        .shortcut_recording
+        .store(active, Ordering::Relaxed);
+    Ok(())
+}
 pub fn setup(
     app: &tauri::App,
     preferences: &LocalPreferences,
 ) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(WindowState::default());
-    let main = build(app.handle(), "main", "view=panel", false)?;
-    main.center()?;
-    build(app.handle(), "launcher", "view=launcher", false)?;
-    let floating = build(app.handle(), "floating", "view=floating", true)?;
-    // Windows applies its captioned minimum width during initial creation, before
-    // the borderless window's constraints are ready. Reapply our actual size.
-    floating.set_size(LogicalSize::new(64.0, 64.0))?;
-    if let Some(position) = &preferences.position {
-        floating.set_position(PhysicalPosition::new(position.x, position.y))?;
-    } else if let Some(monitor) = floating.primary_monitor()? {
-        let area = monitor.work_area();
-        let size = floating.outer_size()?;
-        floating.set_position(PhysicalPosition::new(
-            area.position.x + area.size.width as i32 - size.width as i32,
-            area.position.y + (area.size.height as f64 * 0.6) as i32,
-        ))?;
-    }
-    let _ = snap(app.handle());
-    if preferences.floating {
-        floating.show()?;
-    }
+    set_floating(app.handle(), preferences)?;
     show_panel(app.handle(), None);
     let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "管理中心", true, None::<&str>)?;
@@ -324,8 +483,18 @@ fn show_plugin_window(app: &AppHandle, id: &str) -> AppResult<()> {
     Ok(())
 }
 #[tauri::command]
-pub async fn hide_window(window: WebviewWindow) -> AppResult<()> {
-    window.hide().map_err(|_| "无法隐藏当前窗口".into())
+pub async fn hide_window(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() == "launcher" {
+        dismiss_launcher(&app);
+        return Ok(());
+    }
+    window.close().map_err(|_| "无法关闭当前窗口".into())
+}
+#[tauri::command]
+pub fn window_activity(window: WebviewWindow) -> bool {
+    window.is_visible().unwrap_or(false)
+        && !window.is_minimized().unwrap_or(true)
+        && window.is_focused().unwrap_or(false)
 }
 #[tauri::command]
 pub async fn toggle_panel(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
@@ -361,17 +530,21 @@ pub async fn launch_application(
     let input = validated_json_launch_input(&id, text)?;
     if id == JSON_PLUGIN_ID {
         show_json_window(&app, input)?;
-        window.hide().map_err(|_| "无法收起应用列表")?;
+        dismiss_launcher(&app);
         return Ok(());
     }
-    window.hide().map_err(|_| "无法收起应用列表")?;
+    dismiss_launcher(&app);
     show_panel(&app, Some(&page));
     Ok(())
 }
 fn validated_json_launch_input(id: &str, text: Option<String>) -> AppResult<Option<String>> {
     if let Some(value) = &text {
-        if id != JSON_PLUGIN_ID { return Err("只有 JSON 工具支持传入文本".into()); }
-        if value.len() > 1024 * 1024 { return Err("JSON 内容不能超过 1 兆字节".into()); }
+        if id != JSON_PLUGIN_ID {
+            return Err("只有 JSON 工具支持传入文本".into());
+        }
+        if value.len() > 1024 * 1024 {
+            return Err("JSON 内容不能超过 1 兆字节".into());
+        }
     }
     Ok(text)
 }
@@ -396,20 +569,31 @@ mod json_launch_tests {
         assert!(is_json_window(&first));
         assert!(is_json_window(&second));
         assert_eq!(windows.take(&second).as_deref(), Some("{\"second\":2}"));
-        assert_eq!(windows.take(&first).as_deref(), Some("{\"first\":18446744073709551615}"));
+        assert_eq!(
+            windows.take(&first).as_deref(),
+            Some("{\"first\":18446744073709551615}")
+        );
         assert_eq!(windows.take(&first), None);
         assert_eq!(windows.take(&empty), None);
         let closed = windows.prepare(Some("{}".into()));
         windows.take(&closed);
         assert!(windows.inputs.lock().unwrap().is_empty());
-        for label in ["main", "plugin-question-lookup", "plugin-json-tools-", "plugin-json-tools-fake"] {
+        for label in [
+            "main",
+            "plugin-question-lookup",
+            "plugin-json-tools-",
+            "plugin-json-tools-fake",
+        ] {
             assert!(!is_json_window(label));
         }
     }
     #[test]
     fn launch_text_is_ephemeral_verbatim_and_limited_to_json_plugin() {
         let text = "{\"id\":18446744073709551615,\n\"text\":\"中文\"}".to_owned();
-        assert_eq!(validated_json_launch_input(JSON_PLUGIN_ID, Some(text.clone())).unwrap(), Some(text));
+        assert_eq!(
+            validated_json_launch_input(JSON_PLUGIN_ID, Some(text.clone())).unwrap(),
+            Some(text)
+        );
         assert!(validated_json_launch_input("calendar", Some("{}".into())).is_err());
         assert!(validated_json_launch_input(JSON_PLUGIN_ID, Some("中".repeat(400_000))).is_err());
         assert_eq!(validated_json_launch_input("calendar", None).unwrap(), None);
@@ -541,7 +725,7 @@ fn snap(app: &AppHandle) -> tauri::Result<Position> {
     if drag.is_some() {
         let position = app
             .get_webview_window("floating")
-            .expect("floating window exists")
+            .ok_or(tauri::Error::WindowNotFound)?
             .outer_position()?;
         return Ok(Position {
             x: position.x,
@@ -553,7 +737,7 @@ fn snap(app: &AppHandle) -> tauri::Result<Position> {
 fn snap_locked(app: &AppHandle, state: &WindowState) -> tauri::Result<Position> {
     let window = app
         .get_webview_window("floating")
-        .expect("floating window exists");
+        .ok_or(tauri::Error::WindowNotFound)?;
     let position = window.outer_position()?;
     let size = window.outer_size()?;
     let screens = screens(&window)?;

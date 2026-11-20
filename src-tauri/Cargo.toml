@@ -1,6 +1,6 @@
 [package]
 name = "worktool"
-version = "0.1.54"
+version = "0.1.63"
 description = "个人跨平台桌面工具箱"
 edition = "2021"
 rust-version = "1.90"
@@ -27,6 +27,16 @@ rand = "0.8"
 base64 = "0.22"
 tempfile = "3"
 sha2 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+data-encoding = "2.9"
+percent-encoding = "2"
+prost = "0.14"
+argon2 = "0.5"
+zeroize = "1"
+rqrr = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+rfd = "0.15"
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "query", "native-tls-no-alpn"] }
@@ -39,3 +49,6 @@ keyring = { version = "3.6.3", features = ["apple-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false }

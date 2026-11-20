@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, ref } from 'vue'
+import { useActiveInterval } from '../page-activity'
 import { ArrowLeft, CalendarDays, ChevronDown, ChevronLeft, ChevronRight, Clock3, ExternalLink, Info } from '@lucide/vue'
 import { desktop, unwrap } from '../api'
 import { almanac, calendarDay, dateKey, dateParts, maxYear, minYear, monthGrid, monthHolidays, monthLength, nextHoliday, periodDays, periodName, periodRange, shiftDays, shortDate, todayKey, weekdays } from '../calendar'
@@ -86,15 +87,11 @@ async function moveFocus(event: KeyboardEvent, key: string): Promise<void> {
 async function detach(): Promise<void> {
   try { unwrap(await desktop.openPlugin('calendar')); error.value = '' } catch (reason) { error.value = (reason as Error).message }
 }
-let timer: ReturnType<typeof setInterval> | undefined
-onMounted(() => {
-  timer = setInterval(() => {
+useActiveInterval(() => {
     const current = todayKey(), previous = today.value
     today.value = current
     if (selected.value === previous && current !== previous) showDate(current)
-  }, 30_000)
-})
-onUnmounted(() => clearInterval(timer))
+}, 30_000)
 </script>
 
 <template>

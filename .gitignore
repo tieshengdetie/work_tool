@@ -9,6 +9,7 @@ output/
 *.local.*
 *.log
 *.enc
+*.wtotp
 *.pem
 *.key
 worktool-config.json

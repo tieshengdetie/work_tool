@@ -1,24 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Activity, ChevronRight, CircleHelp, Database, ExternalLink, HardDrive, Keyboard, LayoutGrid, Monitor, MoreHorizontal, RefreshCw, Search, Settings2, ShieldCheck, Star, UserRound, X } from '@lucide/vue'
 import { plugins } from '../../shared/plugins'
 import type { AppState, SharedState } from '../../shared/types'
 import { desktop, initialState, unwrap } from './api'
-import DatabaseForm from './components/DatabaseForm.vue'
-import PluginHost from './components/PluginHost.vue'
-import PluginSettings from './components/PluginSettings.vue'
-import Launcher from './components/Launcher.vue'
+import { pageActive, useActiveInterval } from './page-activity'
+const DatabaseForm = defineAsyncComponent(() => import('./components/DatabaseForm.vue'))
+const PluginHost = defineAsyncComponent(() => import('./components/PluginHost.vue'))
+const PluginSettings = defineAsyncComponent(() => import('./components/PluginSettings.vue'))
 import PluginIcon from './components/PluginIcon.vue'
 
 const params = new URLSearchParams(location.search)
-const view = params.get('view') ?? 'panel'
-const detached = view === 'plugin'
-const detachedId = params.get('plugin') ?? ''
 const state = ref<AppState>(structuredClone(initialState))
 const shared = ref<SharedState>({ favorites: [], history: [] })
 const page = ref(params.get('page') === 'settings' ? 'settings' : 'all')
 const settingsTab = ref('database')
-const selectedPlugin = ref('')
+const selectedPlugin = ref(plugins.some(plugin => plugin.id === params.get('plugin')) ? params.get('plugin')! : '')
 const pluginSettingsOpen = ref(false)
 const search = ref('')
 const toast = ref('')
@@ -26,17 +23,40 @@ const busy = ref(false)
 const about = ref(false)
 const refreshing = ref(false)
 const localForm = reactive({ shortcut: initialState.preferences.shortcut, floating: true })
+const shortcutInput = ref<HTMLInputElement>()
+const shortcutRecording = ref(false)
+let shortcutRecordingTask: Promise<void> = Promise.resolve()
+watch(shortcutInput, input => { if (!input && shortcutRecording.value) setShortcutRecording(false) })
 watch([page, selectedPlugin, settingsTab, pluginSettingsOpen], () => { document.querySelector('.content')?.scrollTo({ top: 0 }) }, { flush: 'post' })
 let toastTimer: ReturnType<typeof setTimeout>
 let disposers: (() => void)[] = []
-let refreshTimer: ReturnType<typeof setInterval> | undefined
 let loading = false
+let disposed = false
+let preferencesLoaded = false
 const filtered = computed(() => plugins.filter(plugin => `${plugin.name} ${plugin.description} ${plugin.category}`.toLowerCase().includes(search.value.toLowerCase()) && (page.value !== 'favorites' || shared.value.favorites.includes(plugin.id))))
 const usingLocalStorage = computed(() => !state.value.database)
 const currentTitle = computed(() => selectedPlugin.value ? `${plugins.find(plugin => plugin.id === selectedPlugin.value)?.name ?? '应用'}${pluginSettingsOpen.value ? ' · 设置' : ''}` : page.value === 'settings' ? '设置' : page.value === 'favorites' ? '我的收藏' : page.value === 'recent' ? '最近使用' : '已安装应用')
 function formatShortcut(value: string): string {
   const labels: Record<string, string> = { CommandOrControl: state.value.platform === 'darwin' ? 'Cmd' : 'Ctrl', Command: 'Cmd', Meta: 'Cmd', Control: 'Ctrl', Option: 'Alt' }
   return value.split('+').map(key => labels[key] ?? key).join(' + ')
+}
+function setShortcutRecording(active: boolean): void {
+  shortcutRecording.value = active
+  shortcutRecordingTask = shortcutRecordingTask.then(async () => {
+    const result = await desktop.setShortcutRecording(active)
+    if (!result.ok && active && shortcutRecording.value) {
+      shortcutRecording.value = false
+      notify(result.error)
+    }
+  })
+}
+function captureRegisteredShortcut(shortcut: string): void {
+  if (shortcutRecording.value && document.activeElement === shortcutInput.value) localForm.shortcut = shortcut
+}
+function onWindowBlur(): void { if (shortcutRecording.value) setShortcutRecording(false) }
+function onWindowFocus(): void {
+  void refresh()
+  if (shortcutInput.value && document.activeElement === shortcutInput.value) setShortcutRecording(true)
 }
 function captureShortcut(event: KeyboardEvent): void {
   if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) return
@@ -56,11 +76,15 @@ function formatHistoryTime(value: string): string {
 }
 function notify(message: string): void { toast.value = message; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.value = '' }, 5000) }
 async function refresh(): Promise<void> {
-  if (view !== 'panel' || loading) return
+  if (!pageActive.value || disposed || loading) return
   loading = true
   try {
-    state.value = unwrap(await desktop.state())
+    const next = unwrap(await desktop.state())
+    if (disposed || !pageActive.value) return
+    state.value = next
+    if (!preferencesLoaded) { Object.assign(localForm, next.preferences); preferencesLoaded = true }
     const value = await desktop.shared()
+    if (disposed || !pageActive.value) return
     if (value.ok) shared.value = value.data
     else {
       if (state.value.database) shared.value = { favorites: [], history: [] }
@@ -88,48 +112,22 @@ async function saveLocal(): Promise<void> { await run(async () => { unwrap(await
 function preferencesTab(): void { settingsTab.value = 'general'; Object.assign(localForm, state.value.preferences) }
 function onKey(event: KeyboardEvent): void {
   if (event.key === 'Escape') { if (about.value) about.value = false; else if (pluginSettingsOpen.value) pluginSettingsOpen.value = false; else if (selectedPlugin.value) selectedPlugin.value = ''; else void desktop.hide() }
-  if ((event.ctrlKey || event.metaKey) && event.key === 'k' && view === 'panel') { event.preventDefault(); navigate('all'); setTimeout(() => document.querySelector<HTMLInputElement>('.search-input')?.focus(), 0) }
+  if ((event.ctrlKey || event.metaKey) && event.key === 'k') { event.preventDefault(); navigate('all'); setTimeout(() => document.querySelector<HTMLInputElement>('.search-input')?.focus(), 0) }
 }
-let dragPromise: Promise<unknown> = Promise.resolve()
-function startDrag(event: PointerEvent): void {
-  if (event.button !== 0) return
-  (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
-  dragPromise = desktop.dragStart()
-}
-function endDrag(event: PointerEvent): void {
-  const target = event.currentTarget as HTMLElement
-  if (target.hasPointerCapture(event.pointerId)) target.releasePointerCapture(event.pointerId)
-  dragPromise = dragPromise.then(() => desktop.dragEnd())
-}
-async function toggleFloating(): Promise<void> { await dragPromise; await desktop.togglePanel() }
+useActiveInterval(() => { void refresh() }, 30000)
 onMounted(async () => {
-  document.body.classList.toggle('floating-body', view === 'floating')
-  document.documentElement.classList.toggle('floating-root', view === 'floating')
-  document.body.classList.toggle('launcher-body', view === 'launcher')
-  document.documentElement.classList.toggle('launcher-root', view === 'launcher')
-  if (detached && !plugins.some(plugin => plugin.id === detachedId)) { notify('未知的内置插件'); return }
-  await refresh()
-  Object.assign(localForm, state.value.preferences)
-  disposers = [desktop.onChanged(() => { void refresh() }), desktop.onNavigate(handleNavigate), desktop.onNotice(notify)]
+  disposers = [desktop.onChanged(() => { void refresh() }), desktop.onNavigate(handleNavigate), desktop.onNotice(notify), desktop.onShortcutCaptured(captureRegisteredShortcut)]
   window.addEventListener('keydown', onKey)
-  window.addEventListener('focus', refresh)
-  refreshTimer = setInterval(() => { void refresh() }, 30000)
+  window.addEventListener('focus', onWindowFocus)
+  window.addEventListener('blur', onWindowBlur)
+  if (selectedPlugin.value) open(selectedPlugin.value)
+  await refresh()
 })
-onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEventListener('keydown', onKey); window.removeEventListener('focus', refresh); clearTimeout(toastTimer); if (refreshTimer) clearInterval(refreshTimer) })
+onUnmounted(() => { disposed = true; if (shortcutRecording.value) setShortcutRecording(false); for (const dispose of disposers) dispose(); window.removeEventListener('keydown', onKey); window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowBlur); clearTimeout(toastTimer) })
 </script>
 
 <template>
-  <div v-if="view === 'floating'" class="floating-shell">
-      <button class="floating-button" aria-label="打开应用列表，按住拖动" title="应用列表 · 点击打开，拖动贴边" @pointerdown="startDrag" @pointerup="endDrag" @pointercancel="endDrag" @click="toggleFloating">
-      <span class="brand-mark"><i></i><i></i><i></i></span>
-    </button>
-  </div>
-  <Launcher v-else-if="view === 'launcher'" />
-  <div v-else-if="detached" class="detached-shell" :class="{ 'json-shell': detachedId === 'json-tools' }">
-    <PluginHost v-if="plugins.some(plugin => plugin.id === detachedId)" :id="detachedId" detached />
-    <div v-else class="empty-state">未知插件</div>
-  </div>
-  <div v-else class="app-shell">
+  <div class="app-shell">
     <header class="app-header">
       <div class="header-tabs">
         <button class="management-tab" aria-label="管理中心" @click="navigate('settings')"><span class="mini-brand"><span class="brand-mark"><i></i><i></i><i></i></span></span>管理中心</button>
@@ -166,9 +164,12 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
 
     <div class="main-shell">
       <main class="content" :class="{ 'settings-content': page === 'settings' && !selectedPlugin }">
+        <KeepAlive>
+          <PluginHost v-if="selectedPlugin === 'question-lookup' && !pluginSettingsOpen" key="question-lookup" id="question-lookup" @back="navigate('all')" @settings="pluginSettings('question-lookup')" />
+        </KeepAlive>
         <PluginSettings v-if="selectedPlugin && pluginSettingsOpen" :key="`settings:${selectedPlugin}`" :id="selectedPlugin" :profile="state.pluginDatabases[selectedPlugin] ?? null" :configured="state.storedConnections.includes(`plugin:${selectedPlugin}`)" @back="pluginSettingsOpen = false" @saved="refresh" />
-        <PluginHost v-else-if="selectedPlugin" :key="selectedPlugin" :id="selectedPlugin" @back="navigate('all')" @settings="pluginSettings(selectedPlugin)" />
-        <template v-else-if="page === 'settings'">
+        <PluginHost v-else-if="selectedPlugin && selectedPlugin !== 'question-lookup'" :key="selectedPlugin" :id="selectedPlugin" @back="navigate('all')" @settings="pluginSettings(selectedPlugin)" />
+        <template v-else-if="!selectedPlugin && page === 'settings'">
           <header class="page-heading"><h1>设置</h1></header>
           <nav class="settings-nav" aria-label="设置分类">
             <button :class="{ active: settingsTab === 'database' }" @click="settingsTab = 'database'"><Database :size="16" />默认数据库</button>
@@ -179,7 +180,7 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
               <section class="settings-card">
                 <div class="section-title"><div><h2>桌面与快捷键</h2><p>仅保存在当前电脑。</p></div><span class="pill"><HardDrive :size="13" />本机设置</span></div>
                 <form @submit.prevent="saveLocal">
-                  <label class="field shortcut-field"><span>唤起主界面快捷键</span><input :value="formatShortcut(localForm.shortcut)" readonly aria-label="唤起主界面快捷键" placeholder="点击这里，然后按下组合键" @keydown="captureShortcut" /><small>点击输入框，直接按下你要使用的组合键。</small></label>
+                  <label class="field shortcut-field"><span>唤起应用列表快捷键</span><input ref="shortcutInput" :value="formatShortcut(localForm.shortcut)" readonly aria-label="唤起应用列表快捷键" placeholder="点击这里，然后按下组合键" @focus="setShortcutRecording(true)" @blur="setShortcutRecording(false)" @keydown="captureShortcut" /><small>{{ shortcutRecording ? '正在录制快捷键，按下组合键后点击「保存设置」。' : '点击输入框，直接按下组合键，保存后立即生效。' }}</small></label>
                   <button class="text-button reset-shortcut" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button>
                   <label class="tls-option"><input v-model="localForm.floating" type="checkbox" /><span><strong>显示桌面悬浮按钮</strong><small>拖动后自动吸附屏幕边缘，并记住位置。</small></span><Monitor :size="20" /></label>
                   <div class="form-actions"><button class="button primary" type="submit" :disabled="busy">保存设置</button></div>
@@ -196,13 +197,13 @@ onUnmounted(() => { for (const dispose of disposers) dispose(); window.removeEve
           </div>
         </template>
 
-        <template v-else-if="page === 'recent'">
+        <template v-else-if="!selectedPlugin && page === 'recent'">
           <header class="page-heading"><h1>最近使用</h1><span class="section-meta">最多显示 30 条记录</span></header>
           <div v-if="!shared.history.length" class="empty-state"><Activity :size="31" /><h2>暂无使用记录</h2><p>{{ state.status.connected || usingLocalStorage ? '打开应用后，记录会显示在这里。' : '数据库连接中断，暂时无法保存使用记录。' }}</p><button class="button secondary" @click="navigate(state.status.connected || usingLocalStorage ? 'all' : 'settings')">{{ state.status.connected || usingLocalStorage ? '查看应用' : '配置数据库' }}</button></div>
           <div v-else class="history-list"><button v-for="item in shared.history" :key="item.id" class="history-row" @click="open(item.pluginId)"><span class="app-icon"><PluginIcon :id="item.pluginId" :size="22" /></span><span><strong>{{ plugins.find(plugin => plugin.id === item.pluginId)?.name ?? '内置应用' }}</strong><small>{{ item.action }}</small></span><time :datetime="item.createdAt">{{ formatHistoryTime(item.createdAt) }}</time><ChevronRight :size="16" /></button></div>
         </template>
 
-        <template v-else>
+        <template v-else-if="!selectedPlugin">
           <div v-if="page === 'all' && !search" class="overview-banners">
             <button class="overview-banner workspace-banner" aria-label="查看应用说明" @click="about = true"><div><h1>桌面工具</h1><p>{{ plugins.length }} 个已安装应用</p><span>查看应用说明<ChevronRight :size="13" /></span></div><span class="banner-window" aria-hidden="true"><LayoutGrid :size="38" /></span></button>
             <button class="overview-banner database-banner" aria-label="管理默认数据库连接" @click="navigate('settings'); settingsTab = 'database'"><div><h2>{{ state.status.connected ? '数据库已连接' : usingLocalStorage ? '使用本机存储' : '数据库连接中断' }}</h2><p>{{ state.status.connected ? '收藏、设置和使用记录已共享' : usingLocalStorage ? '收藏、设置和使用记录保存在本机' : '恢复连接后继续保存应用数据' }}</p><span>{{ state.status.connected ? '管理连接' : usingLocalStorage ? '配置数据库（可选）' : '重新连接' }}<ChevronRight :size="13" /></span></div><Database class="banner-database" :size="66" aria-hidden="true" /></button>

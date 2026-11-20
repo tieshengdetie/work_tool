@@ -1,6 +1,7 @@
 import { computed, onMounted, onUnmounted, ref, watch, type ComputedRef, type Ref } from 'vue'
 import type { CalendarSchedule } from '../../shared/types'
 import { desktop, unwrap } from './api'
+import { pageActive } from './page-activity'
 
 function decodeEvents(value: unknown, month: string): CalendarSchedule[] {
   if (value === null) return []
@@ -17,7 +18,7 @@ export function useCalendarSchedules(months: ComputedRef<string[]>, selected: Re
   const counts = computed(() => events.value.reduce<Record<string, number>>((result, event) => { result[event.date] = (result[event.date] ?? 0) + 1; return result }, {}))
   const dayEvents = computed(() => events.value.filter(event => event.date === selected.value).sort((a, b) => a.time.localeCompare(b.time) || a.id.localeCompare(b.id)))
   async function refresh(): Promise<void> {
-    if (disposed) return
+    if (disposed || !pageActive.value) return
     if (busy.value) { refreshPending = true; return }
     refreshPending = false
     const request = ++revision, visibleMonths = [...months.value]
@@ -29,7 +30,7 @@ export function useCalendarSchedules(months: ComputedRef<string[]>, selected: Re
       ])
       const preference = unwrap(settings) as { showCompanyRest?: boolean } | null
       const loaded = values.flatMap((value, index) => decodeEvents(unwrap(value), visibleMonths[index]))
-      if (disposed || request !== revision) return
+      if (disposed || !pageActive.value || request !== revision) return
       events.value = loaded; showCompanyRest.value = preference?.showCompanyRest !== false; ready.value = true; error.value = ''
     } catch (reason) { if (!disposed && request === revision) error.value = (reason as Error).message }
   }
@@ -54,6 +55,7 @@ export function useCalendarSchedules(months: ComputedRef<string[]>, selected: Re
     finally { busy.value = false; if (refreshPending) void refresh() }
   }
   watch(months, () => { void refresh() })
+  watch(pageActive, active => { if (active) void refresh(); else revision++ })
   onMounted(() => { stopChanged = desktop.onChanged(() => { void refresh() }); void refresh() })
   onUnmounted(() => { disposed = true; revision++; stopChanged?.() })
   return { ready, busy, error, showCompanyRest, counts, dayEvents, refresh, save, toggleCompanyRest }

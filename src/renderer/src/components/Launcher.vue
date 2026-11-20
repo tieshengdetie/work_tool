@@ -4,6 +4,7 @@ import { Settings2, X } from '@lucide/vue'
 import { plugins } from '../../../shared/plugins'
 import type { LauncherState } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
+import { pageActive } from '../page-activity'
 import LauncherTile from './LauncherTile.vue'
 import { isClipboardJson, maxJsonBytes } from '../json-document'
 
@@ -24,7 +25,7 @@ let disposers: (() => void)[] = []
 let loading = false
 let clipboardRevision = 0
 async function refresh(): Promise<void> {
-  if (loading) return
+  if (loading || !pageActive.value) return
   loading = true
   try { state.value = unwrap(await desktop.launcherState()); error.value = '' }
   catch (reason) { error.value = (reason as Error).message }
@@ -90,9 +91,10 @@ function onKey(event: KeyboardEvent): void {
   })[0]
   if (target) target.focus(); else if (!down) searchInput.value?.focus()
 }
-onMounted(() => {
+onMounted(async () => {
   disposers = [desktop.onLauncherShown(() => { void shown() }), desktop.onChanged(() => { void refresh() })]
   window.addEventListener('focus', refresh)
+  await desktop.launcherReady()
   void shown()
 })
 onUnmounted(() => { clipboardRevision++; disposers.forEach(dispose => dispose()); window.removeEventListener('focus', refresh) })

@@ -7,7 +7,7 @@ use crate::{
 use reqwest::Client;
 use serde_json::Value;
 use std::{collections::BTreeMap, time::Duration};
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
@@ -625,26 +625,25 @@ pub async fn save_preferences(
     let _guard = context.mutation.lock().await;
     let mut local = context.local.lock().await;
     let old = local.preferences();
+    let next_shortcut = crate::windows::parse_shortcut(&value.shortcut)?;
+    let old_shortcut = crate::windows::parse_shortcut(&old.shortcut).ok();
+    // Compare parsed combinations, not aliases such as CommandOrControl and Control.
+    // Retry registration when the saved shortcut failed to register at startup.
+    let register_next = !app.global_shortcut().is_registered(next_shortcut);
     value.position = old.position.clone();
-    if value.shortcut != old.shortcut {
+    if register_next {
         crate::windows::register_shortcut(&app, &value.shortcut)?;
     }
     if let Err(error) = local.set_preferences(value.clone()) {
-        if value.shortcut != old.shortcut {
-            let _ = app.global_shortcut().unregister(value.shortcut.as_str());
+        if register_next {
+            let _ = app.global_shortcut().unregister(next_shortcut);
         }
         return Err(error);
     }
-    if value.shortcut != old.shortcut {
-        let _ = app.global_shortcut().unregister(old.shortcut.as_str());
+    if let Some(old_shortcut) = old_shortcut.filter(|old| *old != next_shortcut) {
+        let _ = app.global_shortcut().unregister(old_shortcut);
     }
-    if let Some(floating) = app.get_webview_window("floating") {
-        if value.floating {
-            floating.show().map_err(|_| "无法显示悬浮按钮")?;
-        } else {
-            floating.hide().map_err(|_| "无法隐藏悬浮按钮")?;
-        }
-    }
+    crate::windows::set_floating(&app, &value).map_err(|_| "无法更新悬浮按钮")?;
     changed(&app);
     Ok(())
 }

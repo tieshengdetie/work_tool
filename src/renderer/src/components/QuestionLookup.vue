@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowLeft, Braces, Check, Clipboard, Copy, ExternalLink, Image as ImageIcon, LoaderCircle, Search, Settings2, X } from '@lucide/vue'
 import type { QuestionLookup as Lookup, QuestionQueryMethod, QuestionQueryTarget } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
+import { pageActive } from '../page-activity'
 import JsonTree from './JsonTree.vue'
 import JsonWorkbench from './JsonWorkbench.vue'
 import StudentAnswerLookup from './StudentAnswerLookup.vue'
+import TaskDataLookup from './TaskDataLookup.vue'
 import QueryEnvironmentSwitch from './QueryEnvironmentSwitch.vue'
 import QuestionDatabaseSettings from './QuestionDatabaseSettings.vue'
 import MachineJudgeRequest from './MachineJudgeRequest.vue'
@@ -15,7 +17,9 @@ import { environmentLabel, queryEnvironment } from '../query-environment'
 
 const props = defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{ back: []; settings: [] }>()
-const activeTab = ref<'database' | 'images'>('database')
+const pluginActive = ref(true)
+const active = computed(() => pluginActive.value && pageActive.value)
+const activeTab = ref<'database' | 'images' | 'tasks'>('database')
 const rejudgePreview = ref<RejudgePreview | null>(null)
 let previewKey = 0
 function renderRejudge(payload: Omit<RejudgePreview, 'key'>): void {
@@ -32,10 +36,12 @@ function openRejudge(row?: Record<string, unknown>): void {
   void nextTick().then(() => document.getElementById('machine-judge-request')?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
 }
 const imagesVisited = ref(false)
+const tasksVisited = ref(false)
 const connectionSettingsOpen = ref(false)
 const databaseConfigurationBusy = ref(false)
 const apiConfigurationBusy = ref(false)
-const configurationBusy = computed(() => databaseConfigurationBusy.value || apiConfigurationBusy.value)
+const taskConfigurationBusy = ref(false)
+const configurationBusy = computed(() => databaseConfigurationBusy.value || apiConfigurationBusy.value || taskConfigurationBusy.value)
 const questionId = ref('')
 const scanReqId = ref('')
 const queryMethod = ref<QuestionQueryMethod>('api')
@@ -58,8 +64,10 @@ const previewJson = computed(() => {
   try { return JSON.parse(hoverPreview.value.value) as unknown } catch { return null }
 })
 let previewTimer: ReturnType<typeof setTimeout> | undefined
+let copyTimer: ReturnType<typeof setTimeout> | undefined
 let queryRevision = 0
 let clipboardRevision = 0
+let disposed = false, initialClipboardRead = false
 watch(queryEnvironment, () => {
   rejudgePreview.value = null
   rejudgeRequest.value = null
@@ -86,11 +94,12 @@ function parseClipboard(text: string): { question: string; scan: string } {
   }), { question: '', scan: '' })
 }
 async function lookupClipboard(): Promise<void> {
+  if (disposed || !active.value) return
   const revision = ++clipboardRevision
   error.value = ''; notice.value = ''
   try {
     const text = unwrap(await desktop.readClipboard())
-    if (revision !== clipboardRevision) return
+    if (disposed || !active.value || revision !== clipboardRevision) return
     const parsed = parseClipboard(text)
     if (!parsed.question && !parsed.scan) { notice.value = '剪贴板中没有识别到 question_id 或 scan_req_id，请手动填写。'; return }
     if (!parsed.question) { scanReqId.value = parsed.scan; notice.value = '已识别 scan_req_id，请再填写 question_id。'; return }
@@ -242,37 +251,60 @@ async function copyText(value: string): Promise<void> {
     document.body.appendChild(textarea); textarea.select(); document.execCommand('copy'); textarea.remove()
   }
   copied.value = true
-  window.setTimeout(() => { copied.value = false }, 1500)
+  clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => { copied.value = false }, 1500)
 }
 function closeEditor(): void { editorOpen.value = false }
 function handleEditorKey(event: KeyboardEvent): void {
   if (event.key === 'Escape' && editorOpen.value) closeEditor()
 }
 function openSettings(): void { connectionSettingsOpen.value = !connectionSettingsOpen.value }
-onMounted(() => {
+let listenersAttached = false
+function activate(): void {
+  pluginActive.value = true
+  if (listenersAttached) return
+  listenersAttached = true
   window.addEventListener('keydown', handleEditorKey)
   window.addEventListener('pointerup', endPreviewInteraction)
-  void nextTick().then(async () => {
+  void initializeClipboard()
+}
+function deactivate(): void {
+  pluginActive.value = false
+  clipboardRevision++
+  listenersAttached = false
+  window.removeEventListener('keydown', handleEditorKey)
+  window.removeEventListener('pointerup', endPreviewInteraction)
+  clearTimeout(copyTimer); clearTimeout(previewTimer)
+  hoverPreview.value = null; previewInteracting.value = false; copied.value = false
+}
+onMounted(activate)
+onActivated(activate)
+onDeactivated(deactivate)
+async function initializeClipboard(): Promise<void> {
+  if (disposed || !active.value || initialClipboardRead) return
+  initialClipboardRead = true
+  await nextTick()
     // 打开面板时主窗口可能还在切换焦点，短暂重试可以避免错过刚打开插件时的剪贴板内容。
-    for (let attempt = 0; attempt < 3 && !questionId.value; attempt += 1) {
+    for (let attempt = 0; attempt < 3 && !questionId.value && !disposed && active.value; attempt += 1) {
       await lookupClipboard()
       if (questionId.value) break
       await new Promise(resolve => setTimeout(resolve, 150))
     }
-  })
-})
-onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); window.removeEventListener('pointerup', endPreviewInteraction); if (previewTimer) clearTimeout(previewTimer) })
+}
+watch(active, value => { if (value) void initializeClipboard() })
+onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
 </script>
 
 <template>
   <section class="plugin-page question-page">
     <div class="plugin-toolbar"><button v-if="!props.detached" class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><span v-else>独立应用窗口</span><button class="text-button" :disabled="configurationBusy" @click="openSettings"><Settings2 :size="14" />连接设置</button><button v-if="!props.detached" class="text-button" @click="emit('back')"><ExternalLink :size="14" />关闭</button></div>
-    <header class="page-heading"><div><h1>题目数据查询</h1><p>查询题目数据、学生作答图片与批改结果。</p></div><button v-if="activeTab === 'database'" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button></header>
+    <header class="page-heading"><div><h1>题目数据查询</h1><p>查询题目数据、学生作答图片、批改结果与任务学生列表。</p></div><button v-if="activeTab === 'database'" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button></header>
     <QueryEnvironmentSwitch :disabled="configurationBusy" />
     <QuestionDatabaseSettings v-if="connectionSettingsOpen" @busy="databaseConfigurationBusy = $event" />
     <nav class="lookup-tabs settings-nav" role="tablist" aria-label="查询类型">
-      <button id="database-query-tab" role="tab" :aria-selected="activeTab === 'database'" aria-controls="database-query-panel" :class="{ active: activeTab === 'database' }" @click="activeTab = 'database'">题目数据查询</button>
       <button id="student-images-tab" role="tab" :aria-selected="activeTab === 'images'" aria-controls="student-images-panel" :class="{ active: activeTab === 'images' }" @click="activeTab = 'images'; imagesVisited = true">学生作答图查询</button>
+      <button id="database-query-tab" role="tab" :aria-selected="activeTab === 'database'" aria-controls="database-query-panel" :class="{ active: activeTab === 'database' }" @click="activeTab = 'database'">题目数据查询</button>
+      <button id="task-query-tab" role="tab" :aria-selected="activeTab === 'tasks'" aria-controls="task-query-panel" :class="{ active: activeTab === 'tasks' }" @click="activeTab = 'tasks'; tasksVisited = true">任务数据查询</button>
     </nav>
     <div v-show="activeTab === 'database'" id="database-query-panel" role="tabpanel" aria-labelledby="database-query-tab">
     <div class="plugin-notice"><Search :size="16" /><p>支持 question_id=…、scan_req_id=… 这样的 JSON、日志或链接文本。只有 question_id 时只查询 processed_data。</p></div>
@@ -294,6 +326,7 @@ onUnmounted(() => { window.removeEventListener('keydown', handleEditorKey); wind
     <MachineJudgeRequest v-if="rejudgeRequest" id="machine-judge-request" :key="rejudgeRequest.key" :request="rejudgeRequest.request" :question-id="rejudgeRequest.question" :scan-req-id="rejudgeRequest.scan" @close="rejudgeRequest = null" @render="renderRejudge" />
     </div>
     <div v-if="imagesVisited" v-show="activeTab === 'images'" id="student-images-panel" role="tabpanel" aria-labelledby="student-images-tab"><StudentAnswerLookup :rejudge-preview="rejudgePreview" @query-question="queryFromImage" @saving="apiConfigurationBusy = $event" /></div>
+    <div v-if="tasksVisited" v-show="activeTab === 'tasks'" id="task-query-panel" role="tabpanel" aria-labelledby="task-query-tab"><TaskDataLookup :active="active && activeTab === 'tasks'" @saving="taskConfigurationBusy = $event" /></div>
   </section>
   <div v-if="hoverPreview" class="cell-preview" :class="[`cell-preview-${hoverPreview.kind}`, { 'cell-preview-expanded': previewExpanded }]" :style="{ left: `${hoverPreview.x}px`, top: `${hoverPreview.y}px` }" @mouseenter="keepCellPreview" @mouseleave="hideCellPreview" @pointerdown="beginPreviewInteraction" @pointerup="endPreviewInteraction">
     <div class="cell-preview-title"><span>{{ hoverPreview.title }}</span><button v-if="hoverPreview.kind === 'json'" class="preview-copy" @click.stop="copyText(hoverPreview.value)"><Check v-if="copied" :size="13" /> <Copy v-else :size="13" />{{ copied ? '已复制' : '复制 JSON' }}</button></div>
