@@ -1,0 +1,35 @@
+{
+  "id": "calendar",
+  "name": "日历",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "查看节假日、农历和日程",
+  "category": "生活工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": [
+    "storage"
+  ],
+  "externalDatabase": false,
+  "official": true,
+  "features": [
+    {
+      "id": "month",
+      "name": "日历",
+      "aliases": [
+        "月历",
+        "农历",
+        "节假日"
+      ]
+    },
+    {
+      "id": "agenda",
+      "name": "日程",
+      "aliases": [
+        "待办",
+        "安排"
+      ]
+    }
+  ]
+}

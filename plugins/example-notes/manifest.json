@@ -1,0 +1,26 @@
+{
+  "id": "example-notes",
+  "name": "随手记示例",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "演示独立插件安装与插件数据存储",
+  "category": "示例",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": [
+    "storage"
+  ],
+  "externalDatabase": false,
+  "official": false,
+  "features": [
+    {
+      "id": "note",
+      "name": "随手记",
+      "aliases": [
+        "便签",
+        "notes"
+      ]
+    }
+  ]
+}

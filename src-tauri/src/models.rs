@@ -1,126 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const PLUGIN_ID: &str = "workspace-check";
 pub const QUESTION_PLUGIN_ID: &str = "question-lookup";
-pub const CALENDAR_PLUGIN_ID: &str = "calendar";
-pub const JSON_PLUGIN_ID: &str = "json-tools";
-pub const AUTHENTICATOR_PLUGIN_ID: &str = "authenticator";
-pub fn is_json_window(label: &str) -> bool {
-    label
-        .strip_prefix("plugin-json-tools-")
-        .is_some_and(|suffix| {
-            !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
-        })
-}
-pub const PLUGIN_IDS: &[&str] = &[
-    PLUGIN_ID,
-    QUESTION_PLUGIN_ID,
-    CALENDAR_PLUGIN_ID,
-    JSON_PLUGIN_ID,
-    AUTHENTICATOR_PLUGIN_ID,
-];
 pub type AppResult<T> = Result<T, String>;
+pub use crate::question_contract::{QueryEnvironment, StudentApiCredentials};
 
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum QueryEnvironment {
-    #[default]
-    Test,
-    Production,
-}
-impl QueryEnvironment {
-    pub fn database_scope(self) -> &'static str {
-        match self {
-            Self::Test => "plugin:question-lookup",
-            Self::Production => "plugin:question-lookup:production",
-        }
-    }
-}
+pub use crate::database_config::{DatabaseInput, DatabaseProfile};
 
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StudentApiCredentials {
-    pub token: String,
-    pub user_id: String,
-    pub user_type: String,
-    #[serde(default = "default_student_platform")]
-    pub platform: String,
-}
-fn default_student_platform() -> String {
-    "4".into()
-}
-impl StudentApiCredentials {
-    pub fn validate(&self) -> AppResult<()> {
-        if self.platform.is_empty()
-            || self.platform.len() > 10
-            || !self.platform.bytes().all(|c| c.is_ascii_digit())
-        {
-            return Err("platform 必须是 1～10 位数字".into());
-        }
-        if self.token.is_empty()
-            || self.token.len() > 16000
-            || !self.token.bytes().all(|c| c.is_ascii_graphic())
-            || self.user_id.is_empty()
-            || self.user_id.len() > 32
-            || !self.user_id.bytes().all(|c| c.is_ascii_digit())
-            || self.user_type.is_empty()
-            || self.user_type.len() > 10
-            || !self.user_type.bytes().all(|c| c.is_ascii_digit())
-        {
-            return Err("请检查接口令牌、用户编号和用户类型".into());
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DatabaseInput {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    #[serde(default)]
-    pub password: Option<String>,
-    pub database: String,
-    pub tls: bool,
-}
-impl DatabaseInput {
-    pub fn validate(&self) -> AppResult<()> {
-        if self.host.trim().is_empty()
-            || self.host.len() > 255
-            || self.port == 0
-            || self.user.trim().is_empty()
-            || self.user.len() > 128
-            || self.database.trim().is_empty()
-            || self.database.len() > 256
-            || self.password.as_ref().is_some_and(|s| s.len() > 4096)
-        {
-            return Err("连接信息格式不正确，请检查地址、端口、用户名和数据库名称".into());
-        }
-        Ok(())
-    }
-    pub fn profile(&self) -> DatabaseProfile {
-        DatabaseProfile {
-            host: self.host.clone(),
-            port: self.port,
-            user: self.user.clone(),
-            database: self.database.clone(),
-            tls: self.tls,
-            has_password: self.password.as_ref().is_some_and(|s| !s.is_empty()),
-        }
-    }
-}
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DatabaseProfile {
-    pub host: String,
-    pub port: u16,
-    pub user: String,
-    pub database: String,
-    pub tls: bool,
-    pub has_password: bool,
-}
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Position {
     pub x: i32,
@@ -186,26 +72,16 @@ pub struct LauncherState {
     pub favorites: Vec<String>,
     pub recent: Vec<String>,
 }
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct QuestionLookup {
-    pub question_id: String,
-    pub scan_req_id: Option<String>,
-    pub processed: Vec<serde_json::Value>,
-    pub judge: Vec<serde_json::Value>,
-}
-pub fn assert_plugin(id: &str) -> AppResult<()> {
-    if PLUGIN_IDS.contains(&id) {
-        Ok(())
-    } else {
-        Err("未知的内置插件".into())
-    }
-}
 pub fn assert_scope(scope: &str) -> AppResult<()> {
-    if scope == "app" || scope == QueryEnvironment::Production.database_scope() {
+    if scope == "app"
+        || scope == QueryEnvironment::Production.database_scope()
+        || scope
+            .strip_prefix("plugin:")
+            .is_some_and(crate::registry::valid_id)
+    {
         Ok(())
     } else {
-        assert_plugin(scope.strip_prefix("plugin:").ok_or("未知的连接范围")?)
+        Err("未知的连接范围".into())
     }
 }
 pub fn validate_storage_key(key: &str) -> AppResult<()> {
@@ -260,9 +136,8 @@ mod tests {
     fn plugin_scope_and_storage_keys_are_restricted() {
         assert!(assert_scope("app").is_ok());
         assert!(assert_scope("plugin:workspace-check").is_ok());
-        assert!(assert_plugin(CALENDAR_PLUGIN_ID).is_ok());
-        assert!(assert_plugin(JSON_PLUGIN_ID).is_ok());
-        assert!(assert_scope("plugin:unknown").is_err());
+        assert!(assert_scope("plugin:example-notes").is_ok());
+        assert!(assert_scope("plugin:../unknown").is_err());
         assert!(validate_storage_key("settings.v1").is_ok());
         assert!(validate_storage_key("../other-plugin").is_err());
     }

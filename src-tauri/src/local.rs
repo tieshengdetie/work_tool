@@ -239,6 +239,14 @@ impl LocalStore {
             .unwrap_or(Value::Null)
     }
 
+    pub fn clear_plugin_data(&mut self, id: &str) -> AppResult<()> {
+        let mut next = self.data.clone();
+        next.plugin_data.remove(id);
+        self.write(&next)?;
+        self.data = next;
+        Ok(())
+    }
+
     pub fn plugin_set(&mut self, id: &str, key: &str, value: Value) -> AppResult<()> {
         let mut next = self.data.clone();
         next.plugin_data

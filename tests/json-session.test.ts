@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { hasUnsavedJson, registerJsonEditor, rememberJsonDraft, takeJsonDraft } from '../src/renderer/src/json-session'
+import { hasUnsavedJson, registerJsonEditor, rememberJsonDraft, takeJsonDraft } from '../plugins/sdk/json-session'
 
 describe('JSON 临时编辑内容', () => {
   it('切换页面只保留原始文本，恢复取走草稿，清空后不再提示', () => {

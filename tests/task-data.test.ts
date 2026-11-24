@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { taskInfo, taskStudents } from '../src/renderer/src/task-data'
+import { taskInfo, taskStudents } from '../plugins/question-lookup/task-data'
 
 describe('task data queries', () => {
   it('shows release/deadline and retrain configuration without treating zero dates as real times', () => {

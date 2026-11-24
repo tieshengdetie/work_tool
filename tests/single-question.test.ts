@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeSingleQuestion } from '../src/renderer/src/single-question'
+import { normalizeSingleQuestion } from '../plugins/question-lookup/single-question'
 
 const sample = {
   question_id: '413418718646960', picture_url: ['https://example.com/front.jpg'],

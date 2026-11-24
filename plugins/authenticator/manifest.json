@@ -1,0 +1,28 @@
+{
+  "id": "authenticator",
+  "name": "身份验证器",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "生成动态验证码，管理加密保险库与备份",
+  "category": "安全工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "worker": { "protocol": 1, "binary": "worktool-authenticator-worker" },
+  "permissions": [
+    "native.authenticator"
+  ],
+  "externalDatabase": false,
+  "official": true,
+  "features": [
+    {
+      "id": "vault",
+      "name": "身份验证器",
+      "aliases": [
+        "otp",
+        "totp",
+        "验证码"
+      ]
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { filterQuestions, flattenQuestions, studentStudyReport, taskResources } from '../src/renderer/src/task-study-report'
+import { filterQuestions, flattenQuestions, studentStudyReport, taskResources } from '../plugins/question-lookup/task-study-report'
 
 describe('student task reports', () => {
   it('reads all question resources and leaves document resources visible', () => {

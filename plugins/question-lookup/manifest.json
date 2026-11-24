@@ -1,0 +1,48 @@
+{
+  "id": "question-lookup",
+  "name": "题目数据查询",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "查询题目、学生作答图片与任务学生列表",
+  "category": "数据查询",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "worker": { "protocol": 1, "binary": "worktool-question-worker" },
+  "permissions": [
+    "images.remote",
+    "clipboard.read",
+    "clipboard.write",
+    "storage",
+    "native.question"
+  ],
+  "externalDatabase": true,
+  "official": true,
+  "features": [
+    {
+      "id": "questions",
+      "name": "题目数据查询",
+      "aliases": [
+        "题目",
+        "question",
+        "试题"
+      ]
+    },
+    {
+      "id": "answers",
+      "name": "学生作答图查询",
+      "aliases": [
+        "作答",
+        "作答图"
+      ]
+    },
+    {
+      "id": "tasks",
+      "name": "任务数据查询",
+      "aliases": [
+        "任务",
+        "报告"
+      ]
+    }
+  ]
+}

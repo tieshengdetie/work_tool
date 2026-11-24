@@ -1,0 +1,42 @@
+{
+  "id": "json-tools",
+  "name": "JSON 工具",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "格式化、校验并查看 JSON 结构",
+  "category": "开发工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": [
+    "images.remote",
+    "clipboard.read",
+    "clipboard.write"
+  ],
+  "externalDatabase": false,
+  "official": true,
+  "features": [
+    {
+      "id": "editor",
+      "name": "JSON 编辑器",
+      "aliases": [
+        "JSON 工具",
+        "格式化",
+        "压缩",
+        "json formatter"
+      ]
+    },
+    {
+      "id": "match",
+      "name": "打开 JSON 内容",
+      "aliases": [
+        "JSON 对象",
+        "JSON 数组"
+      ],
+      "input": {
+        "kind": "json-container",
+        "maxBytes": 1048576
+      }
+    }
+  ]
+}

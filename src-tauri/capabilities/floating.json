@@ -1,0 +1,17 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "floating",
+  "description": "命令仅向对应的 WorkTool 宿主窗口开放",
+  "windows": [
+    "floating"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-toggle-panel",
+    "allow-drag-start",
+    "allow-drag-end",
+    "allow-hide-window",
+    "allow-window-activity"
+  ]
+}

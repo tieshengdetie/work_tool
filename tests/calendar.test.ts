@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { almanac, calendarDay, companyRestDay, daysBetween, holidayOn, monthGrid, monthHolidays, nextHoliday, periodDays, shiftDays, todayKey } from '../src/renderer/src/calendar'
-import { holidayYears } from '../src/renderer/src/calendar-holidays'
+import { almanac, calendarDay, companyRestDay, daysBetween, holidayOn, monthGrid, monthHolidays, nextHoliday, periodDays, shiftDays, todayKey } from '../plugins/calendar/calendar'
+import { holidayYears } from '../plugins/calendar/calendar-holidays'
 
 describe('日历与官方放假调休', () => {
   it('公司大小周按周六日期单双号计算，周日休息，官方调休优先', () => {

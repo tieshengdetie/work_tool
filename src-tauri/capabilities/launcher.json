@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "launcher",
+  "description": "命令仅向对应的 WorkTool 宿主窗口开放",
+  "windows": [
+    "launcher"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-launcher-state",
+    "allow-favorite",
+    "allow-read-clipboard",
+    "allow-launcher-ready",
+    "allow-list-installed-apps",
+    "allow-installed-app-icons",
+    "allow-open-installed-app",
+    "allow-open-management",
+    "allow-plugin-catalog",
+    "allow-launch-application",
+    "allow-hide-window",
+    "allow-window-activity"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "workspace",
+  "description": "命令仅向对应的 WorkTool 宿主窗口开放",
+  "windows": [
+    "plugin-*"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-runtime-initialize",
+    "allow-runtime-request",
+    "allow-runtime-window",
+    "allow-window-activity"
+  ]
+}

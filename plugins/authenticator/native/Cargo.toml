@@ -1,0 +1,38 @@
+[package]
+name = "worktool-authenticator-worker"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.90"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+
+aes-gcm = "0.10"
+rand = "0.8"
+base64 = "0.22"
+tempfile = "3"
+sha2 = "0.10"
+hmac = "0.12"
+sha1 = "0.10"
+data-encoding = "2.9"
+percent-encoding = "2"
+prost = "0.14"
+argon2 = "0.5"
+zeroize = "1"
+rqrr = "0.10"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"] }
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust"] }
+
+[dev-dependencies]
+qrcode = { version = "0.14", default-features = false }
+
+[profile.release]
+strip = true

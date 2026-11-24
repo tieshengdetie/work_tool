@@ -15,6 +15,6 @@ switch ($Action) {
   'pack' { & npm run pack }
   'dist' { & npm run dist:win }
   'check' { & cargo check --manifest-path src-tauri/Cargo.toml }
-  'test' { & cargo test --manifest-path src-tauri/Cargo.toml }
+  'test' { & npm run test:rust }
 }
 exit $LASTEXITCODE

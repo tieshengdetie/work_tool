@@ -1,0 +1,796 @@
+use crate::{changed, models::AppResult, runtime, AppContext};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use semver::Version;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+use tauri::{AppHandle, Manager, State, WebviewWindow};
+
+const SDK: Version = Version::new(1, 0, 0);
+const MAX_PACKAGE: u64 = 24 * 1024 * 1024;
+pub const MAX_INPUT: usize = 1024 * 1024;
+const OFFICIAL: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/official.rs"));
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Manifest {
+    pub id: String,
+    pub name: String,
+    pub version: Version,
+    minimum_sdk: Version,
+    pub description: String,
+    pub category: String,
+    pub icon: String,
+    entry: String,
+    style: String,
+    pub permissions: BTreeSet<String>,
+    pub features: Vec<Feature>,
+    #[serde(default)]
+    pub external_database: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    worker: Option<WorkerManifest>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WorkerManifest {
+    protocol: u32,
+    target: String,
+    entry: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Feature {
+    pub id: String,
+    pub name: String,
+    pub aliases: Vec<String>,
+    pub input: Option<InputRule>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum InputRule {
+    JsonContainer {
+        #[serde(rename = "maxBytes")]
+        max_bytes: usize,
+    },
+    TextPrefix {
+        prefix: String,
+        #[serde(rename = "maxBytes")]
+        max_bytes: usize,
+    },
+}
+impl InputRule {
+    fn limit(&self) -> usize {
+        match self {
+            Self::JsonContainer { max_bytes } | Self::TextPrefix { max_bytes, .. } => *max_bytes,
+        }
+    }
+    pub fn matches(&self, text: &str) -> bool {
+        if text.len() > self.limit() {
+            return false;
+        }
+        match self {
+            Self::JsonContainer { .. } => {
+                // Preserve the original text for the editor, including integers outside JS's safe range.
+                let text = text.trim_start_matches('\u{feff}').trim();
+                matches!(text.as_bytes().first(), Some(b'{' | b'['))
+                    && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
+            }
+            Self::TextPrefix { prefix, .. } => text.trim_start().starts_with(prefix),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    format: u32,
+    files: BTreeMap<String, EncodedFile>,
+    signature: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct EncodedFile {
+    sha256: String,
+    data: String,
+}
+
+pub struct Package {
+    pub manifest: Manifest,
+    pub official: bool,
+    pub script: Vec<u8>,
+    pub style: Vec<u8>,
+    icon: String,
+    pub worker: Option<Vec<u8>>,
+    pub digest: [u8; 32],
+}
+
+pub fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 48
+        && id.as_bytes()[0].is_ascii_lowercase()
+        && id
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+}
+fn display_text(value: &str, limit: usize) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= limit
+        && !value.chars().any(char::is_control)
+}
+fn valid_file(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 80
+        && name.as_bytes()[0].is_ascii_alphanumeric()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
+}
+fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
+    if raw.len() as u64 > MAX_PACKAGE {
+        return Err("插件包超过 24 MB".into());
+    }
+    let envelope: Envelope = serde_json::from_slice(raw).map_err(|_| "插件包格式无效")?;
+    if envelope.format != 1 || !(4..=5).contains(&envelope.files.len()) {
+        return Err("插件包格式或文件数量无效".into());
+    }
+    let official = official || OFFICIAL.contains(&raw) || trusted_signature(&envelope)?;
+    let mut files = BTreeMap::new();
+    for (name, file) in envelope.files {
+        if !valid_file(&name) {
+            return Err("插件包含无效的资源路径".into());
+        }
+        let bytes = STANDARD.decode(file.data).map_err(|_| "插件资源编码无效")?;
+        if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
+            return Err(format!("插件资源校验失败：{name}"));
+        }
+        files.insert(name, bytes);
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(&files.remove("manifest.json").ok_or("缺少 manifest.json")?)
+            .map_err(|e| format!("清单字段无效：{e}"))?;
+    if !valid_id(&manifest.id)
+        || !display_text(&manifest.name, 48)
+        || !display_text(&manifest.description, 200)
+        || !display_text(&manifest.category, 32)
+        || manifest.minimum_sdk > SDK
+        || manifest.minimum_sdk.major != SDK.major
+        || manifest.features.is_empty()
+        || manifest.features.len() > 32
+        || !manifest.entry.ends_with(".js")
+        || !manifest.style.ends_with(".css")
+        || !manifest.icon.ends_with(".png")
+    {
+        return Err("插件清单无效或需要更新 WorkTool".into());
+    }
+    let mut feature_ids = BTreeSet::new();
+    for feature in &manifest.features {
+        if !valid_id(&feature.id)
+            || !feature_ids.insert(&feature.id)
+            || !display_text(&feature.name, 48)
+            || feature.aliases.len() > 24
+            || feature.aliases.iter().any(|alias| !display_text(alias, 48))
+            || feature
+                .input
+                .as_ref()
+                .is_some_and(|rule| rule.limit() == 0 || rule.limit() > MAX_INPUT)
+            || matches!(&feature.input, Some(InputRule::TextPrefix { prefix, .. }) if !display_text(prefix, 64))
+        {
+            return Err("功能入口或输入匹配规则无效".into());
+        }
+    }
+    for permission in &manifest.permissions {
+        if !matches!(
+            permission.as_str(),
+            "storage" | "clipboard.read" | "clipboard.write" | "files.readText"
+        ) && !(official
+            && matches!(
+                permission.as_str(),
+                "database.read"
+                    | "native.question"
+                    | "worker"
+                    | "native.authenticator"
+                    | "images.remote"
+            ))
+        {
+            return Err(format!("当前来源不能申请权限：{permission}"));
+        }
+    }
+    if manifest.external_database
+        && !(manifest.permissions.contains("database.read")
+            || manifest.permissions.contains("native.question"))
+    {
+        return Err("数据源配置需要数据库权限".into());
+    }
+    let script = files.remove(&manifest.entry).ok_or("缺少脚本入口")?;
+    let style = files.remove(&manifest.style).ok_or("缺少样式文件")?;
+    let icon = files.remove(&manifest.icon).ok_or("缺少插件图标")?;
+    if script.is_empty()
+        || std::str::from_utf8(&script).is_err()
+        || std::str::from_utf8(&style).is_err()
+        || icon.len() > 64 * 1024
+        || icon.len() < 24
+        || !icon.starts_with(b"\x89PNG\r\n\x1a\n")
+        || icon[12..16] != *b"IHDR"
+        || [16, 20]
+            .iter()
+            .any(|&i| !(1..=512).contains(&u32::from_be_bytes(icon[i..i + 4].try_into().unwrap())))
+        || image::load_from_memory_with_format(&icon, image::ImageFormat::Png).is_err()
+    {
+        return Err("插件脚本、样式或 PNG 图标无效".into());
+    }
+    let worker = if let Some(worker) = &manifest.worker {
+        if !official || worker.protocol != 1 || worker.target != env!("WORKTOOL_TARGET") {
+            return Err("工作进程需要可信签名和当前系统架构".into());
+        }
+        let bytes = files.remove(&worker.entry).ok_or("缺少平台工作进程")?;
+        if bytes.is_empty() {
+            return Err("平台工作进程为空".into());
+        }
+        Some(bytes)
+    } else {
+        None
+    };
+    if !files.is_empty() {
+        return Err("插件包包含未声明的资源".into());
+    }
+    Ok(Package {
+        manifest,
+        official,
+        script,
+        style,
+        worker,
+        icon: format!("data:image/png;base64,{}", STANDARD.encode(icon)),
+        digest: Sha256::digest(raw).into(),
+    })
+}
+
+fn trusted_signature(envelope: &Envelope) -> AppResult<bool> {
+    let Some(signature) = &envelope.signature else {
+        return Ok(false);
+    };
+    let Some(key) = option_env!("WORKTOOL_PLUGIN_SIGNING_PUBLIC_KEY") else {
+        return Err("本机宿主未配置插件签名公钥".into());
+    };
+    let public_key = STANDARD.decode(key).map_err(|_| "插件签名公钥格式无效")?;
+    let signature = STANDARD.decode(signature).map_err(|_| "插件签名格式无效")?;
+    let mut message = "worktool-plugin-v1\n".to_owned();
+    for (name, file) in &envelope.files {
+        if !valid_file(name) || !valid_digest(&file.sha256) {
+            return Err("签名资源名称或摘要无效".into());
+        }
+        message.push_str(&format!("{name} {}\n", file.sha256));
+    }
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, public_key)
+        .verify(message.as_bytes(), &signature)
+        .map_err(|_| "插件签名验证失败")?;
+    Ok(true)
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    release: String,
+    enabled: bool,
+}
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Index {
+    entries: BTreeMap<String, Entry>,
+}
+struct Installed {
+    index: Index,
+    packages: BTreeMap<String, Arc<Package>>,
+}
+pub struct Registry {
+    dir: PathBuf,
+    official: BTreeMap<String, Arc<Package>>,
+    installed: Mutex<Installed>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listing {
+    manifest: Manifest,
+    icon_url: String,
+    source: &'static str,
+    installed: bool,
+    enabled: bool,
+    catalog_version: Option<Version>,
+    running: usize,
+}
+impl Package {
+    pub fn icon_url(&self) -> String {
+        self.icon.clone()
+    }
+    fn listing(
+        &self,
+        installed: bool,
+        enabled: bool,
+        catalog_version: Option<Version>,
+        running: usize,
+    ) -> Listing {
+        Listing {
+            manifest: self.manifest.clone(),
+            icon_url: self.icon.clone(),
+            source: if self.official { "official" } else { "local" },
+            installed,
+            enabled,
+            catalog_version,
+            running,
+        }
+    }
+}
+impl Registry {
+    pub fn open(config: &Path) -> AppResult<Self> {
+        let dir = config.join("plugin-registry");
+        fs::create_dir_all(dir.join("releases")).map_err(|e| e.to_string())?;
+        let mut official = BTreeMap::new();
+        for bytes in OFFICIAL {
+            let pkg = Arc::new(unpack(bytes, true)?);
+            if official.insert(pkg.manifest.id.clone(), pkg).is_some() {
+                return Err("官方目录存在重复插件 ID".into());
+            }
+        }
+        let path = dir.join("index.json");
+        let mut index = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<Index>(&bytes).map_err(|_| "插件注册表损坏")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let mut index = Index::default();
+                let upgrading = config.join("worktool-config.json").is_file()
+                    || config.join("authenticator-vault.enc").is_file();
+                for id in official
+                    .keys()
+                    .filter(|id| upgrading || id.as_str() == "json-tools")
+                {
+                    index.entries.insert(
+                        id.clone(),
+                        Entry {
+                            release: "bundled".into(),
+                            enabled: true,
+                        },
+                    );
+                }
+                atomic_write(
+                    &path,
+                    &serde_json::to_vec(&index).map_err(|e| e.to_string())?,
+                )?;
+                index
+            }
+            Err(error) => return Err(error.to_string()),
+        };
+        let mut packages = BTreeMap::new();
+        for (id, entry) in &mut index.entries {
+            if entry.release == "bundled" {
+                if let Some(package) = official.get(id) {
+                    packages.insert(id.clone(), package.clone());
+                }
+            } else if valid_digest(&entry.release) {
+                let file = dir
+                    .join("releases")
+                    .join(format!("{}.wtplugin", entry.release));
+                if let Ok(package) = read_package(&file, false) {
+                    if package.manifest.id == *id
+                        && format_digest(&package.digest) == entry.release
+                        && (!official.contains_key(id) || package.official)
+                    {
+                        packages.insert(id.clone(), Arc::new(package));
+                    }
+                }
+            }
+        }
+        Ok(Self {
+            dir,
+            official,
+            installed: Mutex::new(Installed { index, packages }),
+        })
+    }
+    pub fn installed(&self, id: &str) -> Option<Arc<Package>> {
+        let installed = self.installed.lock().unwrap();
+        installed
+            .index
+            .entries
+            .get(id)
+            .filter(|entry| entry.enabled)?;
+        installed.packages.get(id).cloned()
+    }
+    pub fn catalog(&self, running: impl Fn(&str) -> usize) -> Vec<Listing> {
+        let installed = self.installed.lock().unwrap();
+        let keys: BTreeSet<_> = self
+            .official
+            .keys()
+            .chain(installed.packages.keys())
+            .collect();
+        keys.into_iter()
+            .filter_map(|id| {
+                let active = installed.packages.get(id);
+                let official = self.official.get(id);
+                let package = active.or(official)?;
+                Some(
+                    package.listing(
+                        active.is_some(),
+                        active.is_some()
+                            && installed
+                                .index
+                                .entries
+                                .get(id)
+                                .is_some_and(|entry| entry.enabled),
+                        official
+                            .filter(|pkg| {
+                                active.is_none_or(|current| {
+                                    pkg.manifest.version >= current.manifest.version
+                                })
+                            })
+                            .map(|pkg| pkg.manifest.version.clone()),
+                        running(id),
+                    ),
+                )
+            })
+            .collect()
+    }
+    fn commit(&self, installed: &mut Installed, next: Index) -> AppResult<()> {
+        atomic_write(
+            &self.dir.join("index.json"),
+            &serde_json::to_vec(&next).map_err(|e| e.to_string())?,
+        )?;
+        installed.index = next;
+        Ok(())
+    }
+    fn install(&self, package: Arc<Package>, raw: Option<&[u8]>) -> AppResult<()> {
+        let id = &package.manifest.id;
+        if self.official.contains_key(id) && !package.official {
+            return Err("官方插件 ID 由随应用发布的目录保留".into());
+        }
+        let mut installed = self.installed.lock().unwrap();
+        if let Some(old) = installed.packages.get(id) {
+            if old.official != package.official {
+                return Err("插件来源不能通过更新改变".into());
+            }
+            if package.manifest.version <= old.manifest.version {
+                return Err("已安装同版或更高版本".into());
+            }
+        }
+        let release = if let Some(raw) = raw {
+            let digest = format_digest(&package.digest);
+            atomic_write(
+                &self.dir.join("releases").join(format!("{digest}.wtplugin")),
+                raw,
+            )?;
+            digest
+        } else {
+            "bundled".into()
+        };
+        let enabled = installed
+            .index
+            .entries
+            .get(id)
+            .is_none_or(|entry| entry.enabled);
+        let mut next = installed.index.clone();
+        let previous = next.entries.insert(id.clone(), Entry { release, enabled });
+        self.commit(&mut installed, next)?;
+        installed.packages.insert(id.clone(), package.clone());
+        if let Some(entry) =
+            previous.filter(|entry| installed.index.entries[id].release != entry.release)
+        {
+            self.remove_release(&entry);
+        }
+        Ok(())
+    }
+    fn remove_release(&self, previous: &Entry) {
+        if valid_digest(&previous.release) {
+            let _ = fs::remove_file(
+                self.dir
+                    .join("releases")
+                    .join(format!("{}.wtplugin", previous.release)),
+            );
+        }
+    }
+    fn toggle(&self, id: &str, enabled: Option<bool>) -> AppResult<()> {
+        let mut installed = self.installed.lock().unwrap();
+        let mut next = installed.index.clone();
+        let entry = next.entries.get_mut(id).ok_or("插件未安装")?;
+        if let Some(enabled) = enabled {
+            entry.enabled = enabled;
+            self.commit(&mut installed, next)?;
+        } else {
+            let previous = next.entries.remove(id).unwrap();
+            self.commit(&mut installed, next)?;
+            installed.packages.remove(id);
+            self.remove_release(&previous);
+        }
+        Ok(())
+    }
+}
+fn valid_digest(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+fn format_digest(value: &[u8]) -> String {
+    value.iter().map(|b| format!("{b:02x}")).collect()
+}
+fn read_raw(path: &Path) -> AppResult<Vec<u8>> {
+    if path.extension().is_none_or(|ext| ext != "wtplugin") {
+        return Err("请选择 .wtplugin 文件".into());
+    }
+    let file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.take(MAX_PACKAGE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+fn read_package(path: &Path, official: bool) -> AppResult<Package> {
+    unpack(&read_raw(path)?, official)
+}
+fn atomic_write(path: &Path, data: &[u8]) -> AppResult<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效的存储位置")?)
+        .map_err(|e| e.to_string())?;
+    tmp.write_all(data)
+        .and_then(|_| tmp.as_file().sync_all())
+        .map_err(|e| e.to_string())?;
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn plugin_catalog(
+    window: WebviewWindow,
+    registry: State<'_, Registry>,
+    runtimes: State<'_, runtime::Runtimes>,
+) -> AppResult<Vec<Listing>> {
+    if !matches!(window.label(), "main" | "launcher") {
+        return Err("请在管理中心查看插件".into());
+    }
+    Ok(registry.catalog(|id| runtimes.count(id)))
+}
+#[tauri::command]
+pub async fn plugin_inspect(window: WebviewWindow) -> AppResult<Option<(String, Listing, String)>> {
+    crate::commands::settings_only(&window)?;
+    let path = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .add_filter("WorkTool 插件", &["wtplugin"])
+        .pick_file()
+        .await;
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    let path = path.path().to_owned();
+    tauri::async_runtime::spawn_blocking(move || {
+        let package = read_package(&path, false)?;
+        Ok(Some((
+            path.to_string_lossy().into_owned(),
+            package.listing(false, false, None, 0),
+            format_digest(&package.digest),
+        )))
+    })
+    .await
+    .map_err(|_| "无法读取插件文件")?
+}
+#[tauri::command]
+pub async fn plugin_install(
+    app: AppHandle,
+    window: WebviewWindow,
+    registry: State<'_, Registry>,
+    id: String,
+    path: Option<String>,
+    digest: Option<String>,
+) -> AppResult<()> {
+    crate::commands::settings_only(&window)?;
+    let runtimes = app.state::<runtime::Runtimes>();
+    let _guard = runtimes.prevent_mutation(&id).await?;
+    if let Some(path) = path {
+        let raw = read_raw(Path::new(&path))?;
+        let package = Arc::new(unpack(&raw, false)?);
+        if digest.as_deref() != Some(format_digest(&package.digest).as_str()) {
+            return Err("插件包已变化，请重新选择并检查权限".into());
+        }
+        if package.manifest.id != id {
+            return Err("插件 ID 与待安装插件不符".into());
+        }
+        registry.install(package, Some(&raw))?;
+    } else {
+        let package = registry
+            .official
+            .get(&id)
+            .cloned()
+            .ok_or("目录中没有此插件")?;
+        registry.install(package, None)?;
+    }
+    changed(&app);
+    Ok(())
+}
+#[tauri::command]
+pub async fn plugin_manage(
+    app: AppHandle,
+    window: WebviewWindow,
+    registry: State<'_, Registry>,
+    id: String,
+    action: String,
+) -> AppResult<()> {
+    crate::commands::settings_only(&window)?;
+    let runtimes = app.state::<runtime::Runtimes>();
+    let _guard = runtimes.prevent_mutation(&id).await?;
+    match action.as_str() {
+        "enable" => registry.toggle(&id, Some(true))?,
+        "disable" => registry.toggle(&id, Some(false))?,
+        "uninstall" => registry.toggle(&id, None)?,
+        _ => return Err("未知的插件操作".into()),
+    }
+    changed(&app);
+    Ok(())
+}
+#[tauri::command]
+pub async fn plugin_clear_data(
+    app: AppHandle,
+    window: WebviewWindow,
+    context: State<'_, AppContext>,
+    id: String,
+) -> AppResult<()> {
+    crate::commands::settings_only(&window)?;
+    if !valid_id(&id) {
+        return Err("插件 ID 无效".into());
+    }
+    if id == "authenticator" {
+        return Err("保险库数据请在身份验证器内管理".into());
+    }
+    let runtimes = app.state::<runtime::Runtimes>();
+    let _runtime_guard = runtimes.prevent_mutation(&id).await?;
+    let _guard = context.mutation.lock().await;
+    let uses_database = context.local.lock().await.has_connection("app");
+    if uses_database {
+        context
+            .databases
+            .lock()
+            .await
+            .clear_plugin_data(&id)
+            .await?;
+    }
+    context.local.lock().await.clear_plugin_data(&id)?;
+    changed(&app);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn build_package(id: &str, version: &str, permissions: &[&str]) -> Value {
+        let builtin = OFFICIAL
+            .iter()
+            .find(|raw| unpack(raw, true).unwrap().manifest.id == "json-tools")
+            .unwrap();
+        let mut package: Value = serde_json::from_slice(builtin).unwrap();
+        package.as_object_mut().unwrap().remove("signature");
+        let manifest = &mut package["files"]["manifest.json"];
+        let mut content: Value =
+            serde_json::from_slice(&STANDARD.decode(manifest["data"].as_str().unwrap()).unwrap())
+                .unwrap();
+        content["id"] = json!(id);
+        content["version"] = json!(version);
+        content["permissions"] = json!(permissions);
+        let data = serde_json::to_vec(&content).unwrap();
+        *manifest = json!({"data": STANDARD.encode(&data), "sha256": format!("{:x}", Sha256::digest(&data))});
+        package
+    }
+    fn local(pkg: &Value) -> (Vec<u8>, Arc<Package>) {
+        let raw = serde_json::to_vec(pkg).unwrap();
+        let parsed = Arc::new(unpack(&raw, false).unwrap());
+        (raw, parsed)
+    }
+    #[test]
+    fn local_package_install_upgrade_disable_and_uninstall_preserve_identity() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::open(directory.path()).unwrap();
+        let id = "registry-example";
+        assert!(registry.installed(id).is_none());
+        let (raw, package) = local(&build_package(id, "1.0.0", &["storage"]));
+        registry.install(package, Some(&raw)).unwrap();
+        let (raw, package) = local(&build_package(id, "0.9.0", &["storage"]));
+        assert!(registry.install(package, Some(&raw)).is_err());
+        assert_eq!(
+            registry.installed(id).unwrap().manifest.version,
+            Version::new(1, 0, 0)
+        );
+        let (raw, package) = local(&build_package(id, "1.1.0", &["storage"]));
+        registry.install(package, Some(&raw)).unwrap();
+        registry.toggle(id, Some(false)).unwrap();
+        let registry = Registry::open(directory.path()).unwrap();
+        assert!(registry.installed(id).is_none());
+        registry.toggle(id, Some(true)).unwrap();
+        assert_eq!(
+            registry.installed(id).unwrap().manifest.version,
+            Version::new(1, 1, 0)
+        );
+        registry.toggle(id, None).unwrap();
+        assert!(Registry::open(directory.path())
+            .unwrap()
+            .installed(id)
+            .is_none());
+    }
+    #[test]
+    fn bad_checksum_path_authority_and_official_impersonation_are_rejected() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::open(directory.path()).unwrap();
+        let mut package = build_package("json-tools", "2.0.0", &["storage"]);
+        let (raw, spoof) = local(&package);
+        assert!(registry.install(spoof, Some(&raw)).is_err());
+        package["files"]["app.js"]["sha256"] = json!("invalid");
+        assert!(unpack(&serde_json::to_vec(&package).unwrap(), false).is_err());
+        let mut package = build_package("new-notes", "2.0.0", &["storage"]);
+        let files = package["files"].as_object_mut().unwrap();
+        let script = files.remove("app.js").unwrap();
+        files.insert("../app.js".into(), script);
+        assert!(unpack(&serde_json::to_vec(&package).unwrap(), false).is_err());
+        let native = build_package("new-notes", "1.0.0", &["native.question"]);
+        assert!(unpack(&serde_json::to_vec(&native).unwrap(), false).is_err());
+        assert!(registry.installed("json-tools").is_some());
+    }
+    #[test]
+    fn upgrades_keep_original_plugin_ids_and_do_not_reinstall_removed_plugins() {
+        let directory = tempfile::tempdir().unwrap();
+        fs::write(directory.path().join("worktool-config.json"), b"{}").unwrap();
+        let registry = Registry::open(directory.path()).unwrap();
+        assert!(registry
+            .official
+            .keys()
+            .all(|id| registry.installed(id).is_some()));
+        registry.toggle("calendar", None).unwrap();
+        assert!(Registry::open(directory.path())
+            .unwrap()
+            .installed("calendar")
+            .is_none());
+    }
+    #[test]
+    fn input_matching_checks_shape_and_utf8_byte_limit() {
+        let rule = InputRule::JsonContainer { max_bytes: 32 };
+        assert!(rule.matches(r#"{"id":18446744073709551615}"#));
+        assert!(rule.matches(" [1, 2]\n"));
+        assert!(!rule.matches("42"));
+        assert!(!rule.matches("{invalid}"));
+        assert!(!rule.matches(&format!("[\"{}\"]", "中".repeat(10))));
+    }
+}
+
+#[cfg(test)]
+mod packaged_workers {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn bundled_platform_workers_launch_and_respond_from_their_package() {
+        tauri::async_runtime::block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let registry = Registry::open(directory.path()).unwrap();
+            let workers = crate::worker::Workers::new(directory.path().into());
+            let authenticator = &registry.official["authenticator"];
+            let snapshot = workers
+                .execute(authenticator, "snapshot", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(snapshot["accounts"], json!([]));
+            let question = &registry.official["question-lookup"];
+            let rejected = workers
+                .execute(
+                    question,
+                    "question_query",
+                    json!({ "questionId": "test", "environment": "production" }),
+                )
+                .await
+                .unwrap_err();
+            assert!(rejected.contains("question_id 必须是数字"));
+            workers.stop("question-lookup").await;
+            let snapshot = workers
+                .execute(authenticator, "snapshot", json!({}))
+                .await
+                .unwrap();
+            assert_eq!(snapshot["accounts"], json!([]));
+            workers.stop("authenticator").await;
+        });
+    }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { extractCurlCredentials } from '../src/renderer/src/curl-headers'
+import { extractCurlCredentials } from '../plugins/question-lookup/curl-headers'
 
 const input = { token: 'dummy-token:abc==', userId: '18446744073709551615', userType: '100', platform: '7' }
 const flags = `-H 'token: ${input.token}' -H 'user_id: ${input.userId}' -H 'user_type: 100' -H 'platform: 7'`

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { formatJson, isClipboardJson, JsonNumber, jsonTreeText, jsonTreeValue, maxJsonBytes } from '../src/renderer/src/json-document'
+import { formatJson, isClipboardJson, JsonNumber, jsonTreeText, jsonTreeValue, maxJsonBytes } from '../plugins/sdk/json-document'
 
 describe('独立 JSON 文档', () => {
   it('只自动识别合法对象和数组，排除纯数字编号、字符串和其他标量', () => {

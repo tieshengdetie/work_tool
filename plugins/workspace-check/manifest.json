@@ -1,0 +1,28 @@
+{
+  "id": "workspace-check",
+  "name": "工作区连通检查",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "检查数据保存和外部数据库查询",
+  "category": "数据查询",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": [
+    "storage",
+    "database.read"
+  ],
+  "externalDatabase": true,
+  "official": true,
+  "features": [
+    {
+      "id": "check",
+      "name": "工作区连通检查",
+      "aliases": [
+        "数据库",
+        "mysql",
+        "存储"
+      ]
+    }
+  ]
+}

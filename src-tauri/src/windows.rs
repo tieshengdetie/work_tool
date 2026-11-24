@@ -1,17 +1,12 @@
 use crate::{
     commands::settings_only,
     floating::{self, Rect, Screen},
-    models::{
-        assert_plugin, is_json_window, AppResult, LocalPreferences, Position, JSON_PLUGIN_ID,
-    },
+    models::{AppResult, LocalPreferences, Position},
     AppContext,
 };
-use std::{
-    collections::BTreeMap,
-    sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
-        Mutex,
-    },
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Mutex,
 };
 use tauri::{
     image::Image,
@@ -31,7 +26,6 @@ struct DragSession {
 }
 #[derive(Default)]
 struct WindowState {
-    json_windows: JsonWindows,
     shortcut_recording: AtomicBool,
     drag: Mutex<Option<DragSession>>,
     suppress_click: AtomicBool,
@@ -40,48 +34,7 @@ struct WindowState {
     launcher_loading: AtomicBool,
     screen: Mutex<Option<(i32, i32)>>,
 }
-#[derive(Default)]
-struct JsonWindows {
-    sequence: AtomicU64,
-    inputs: Mutex<BTreeMap<String, String>>,
-}
-impl JsonWindows {
-    fn prepare(&self, input: Option<String>) -> String {
-        let serial = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
-        let label = format!("plugin-json-tools-{serial}");
-        if let Some(input) = input {
-            self.inputs.lock().unwrap().insert(label.clone(), input);
-        }
-        label
-    }
-    fn take(&self, label: &str) -> Option<String> {
-        self.inputs.lock().unwrap().remove(label)
-    }
-}
-fn show_json_window(app: &AppHandle, input: Option<String>) -> AppResult<()> {
-    let state = app.state::<WindowState>();
-    let label = state.json_windows.prepare(input);
-    let result = (|| {
-        let window = build(app, &label, "view=plugin&plugin=json-tools", false)
-            .map_err(|_| "无法创建 JSON 工具窗口")?;
-        if window.center().and_then(|_| window.show()).is_err() {
-            let _ = window.destroy();
-            return Err("无法显示 JSON 工具窗口".into());
-        }
-        Ok(())
-    })();
-    if result.is_err() {
-        state.json_windows.take(&label);
-    }
-    result
-}
-pub fn forget_json_window(app: &AppHandle, label: &str) {
-    if is_json_window(label) {
-        app.state::<WindowState>().json_windows.take(label);
-    }
-}
-
-fn build(
+pub(crate) fn build(
     app: &AppHandle,
     label: &str,
     query: &str,
@@ -100,11 +53,7 @@ fn build(
         label,
         WebviewUrl::App(format!("index.html?{query}").into()),
     )
-    .title(if is_json_window(label) {
-        "JSON 工具"
-    } else {
-        "桌面工具"
-    })
+    .title("WorkTool")
     .inner_size(
         if floating {
             64.0
@@ -147,7 +96,14 @@ fn build(
     .focused(!floating && !launcher)
     .visible(false)
     .visible_on_all_workspaces(floating)
-    .on_navigation(move |url| url.as_str().starts_with(&format!("{origin}/")))
+    .on_navigation(move |url| {
+        let value = url.as_str();
+        value.starts_with(&format!("{origin}/"))
+            || ((url.scheme() == "wtplugin" && url.host_str() == Some("localhost")
+                || url.scheme() == "http" && url.host_str() == Some("wtplugin.localhost"))
+                && value.ends_with("/index.html"))
+    })
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .build()
 }
 pub fn show_panel(app: &AppHandle, page: Option<&str>) {
@@ -158,8 +114,12 @@ pub fn show_panel(app: &AppHandle, page: Option<&str>) {
         let existing = handle.get_webview_window("main");
         let created = existing.is_none();
         let query = match page.as_deref() {
-            Some("settings") => "view=panel&page=settings".to_owned(),
-            Some(page) if page.starts_with("plugin:") && assert_plugin(&page[7..]).is_ok() => {
+            Some("settings") => "view=panel&page=settings".into(),
+            Some(page)
+                if page
+                    .strip_prefix("plugin:")
+                    .is_some_and(crate::registry::valid_id) =>
+            {
                 format!("view=panel&plugin={}", &page[7..])
             }
             _ => "view=panel".to_owned(),
@@ -173,7 +133,7 @@ pub fn show_panel(app: &AppHandle, page: Option<&str>) {
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();
-            if let Some(page) = page.filter(|_| !created) {
+            if let Some(page) = page {
                 let _ = window.emit("app:navigate", page);
             }
         }
@@ -413,8 +373,8 @@ pub fn setup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(WindowState::default());
     set_floating(app.handle(), preferences)?;
-    show_panel(app.handle(), None);
-    let open = MenuItem::with_id(app, "open", "打开主界面", true, None::<&str>)?;
+    show_launcher(app.handle());
+    let open = MenuItem::with_id(app, "open", "打开启动器", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "管理中心", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出桌面工具", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
@@ -425,7 +385,7 @@ pub fn setup(
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
-            "open" => show_panel(app, None),
+            "open" => show_launcher(app),
             "settings" => show_panel(app, Some("settings")),
             "quit" => {
                 app.state::<AppContext>()
@@ -444,7 +404,7 @@ pub fn setup(
                     ..
                 }
             ) {
-                show_panel(tray.app_handle(), None);
+                show_launcher(tray.app_handle());
             }
         })
         .build(app)?;
@@ -459,28 +419,20 @@ pub fn setup(
     Ok(())
 }
 #[tauri::command]
-pub async fn open_plugin(app: AppHandle, window: WebviewWindow, id: String) -> AppResult<()> {
-    settings_only(&window)?;
-    assert_plugin(&id)?;
-    if id == JSON_PLUGIN_ID {
-        return show_json_window(&app, None);
+pub async fn open_management(
+    app: AppHandle,
+    window: WebviewWindow,
+    page: Option<String>,
+) -> AppResult<()> {
+    if !matches!(window.label(), "main" | "launcher") {
+        return Err("当前窗口无法打开管理中心".into());
     }
-    show_plugin_window(&app, &id)
-}
-fn show_plugin_window(app: &AppHandle, id: &str) -> AppResult<()> {
-    let label = format!("plugin-{id}");
-    if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.unminimize();
-        existing.show().map_err(|_| "无法显示工具窗口")?;
-        existing.set_focus().map_err(|_| "无法激活工具窗口")?;
-        let _ = existing.emit("plugin:activated", &id);
-    } else {
-        let plugin = build(app, &label, &format!("view=plugin&plugin={id}"), false)
-            .map_err(|_| "无法创建工具窗口")?;
-        plugin.center().map_err(|_| "无法定位工具窗口")?;
-        plugin.show().map_err(|_| "无法显示工具窗口")?;
-    }
+    show_panel(&app, page.as_deref());
     Ok(())
+}
+#[tauri::command]
+pub async fn open_plugin(app: AppHandle, window: WebviewWindow, id: String) -> AppResult<()> {
+    launch_application(app, window, id, None, None, Some(true)).await
 }
 #[tauri::command]
 pub async fn hide_window(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
@@ -516,88 +468,16 @@ pub async fn launch_application(
     app: AppHandle,
     window: WebviewWindow,
     id: String,
+    feature: Option<String>,
     text: Option<String>,
+    detached: Option<bool>,
 ) -> AppResult<()> {
-    if window.label() != "launcher" {
-        return Err("请从应用列表打开应用".into());
+    if !matches!(window.label(), "main" | "launcher") {
+        return Err("请从启动器或管理中心打开插件".into());
     }
-    let page = if id == "management" {
-        "settings".to_owned()
-    } else {
-        assert_plugin(&id)?;
-        format!("plugin:{id}")
-    };
-    let input = validated_json_launch_input(&id, text)?;
-    if id == JSON_PLUGIN_ID {
-        show_json_window(&app, input)?;
-        dismiss_launcher(&app);
-        return Ok(());
-    }
+    crate::runtime::launch(&app, id, feature, text, detached.unwrap_or(false)).await?;
     dismiss_launcher(&app);
-    show_panel(&app, Some(&page));
     Ok(())
-}
-fn validated_json_launch_input(id: &str, text: Option<String>) -> AppResult<Option<String>> {
-    if let Some(value) = &text {
-        if id != JSON_PLUGIN_ID {
-            return Err("只有 JSON 工具支持传入文本".into());
-        }
-        if value.len() > 1024 * 1024 {
-            return Err("JSON 内容不能超过 1 兆字节".into());
-        }
-    }
-    Ok(text)
-}
-#[tauri::command]
-pub async fn take_json_input(app: AppHandle, window: WebviewWindow) -> AppResult<Option<String>> {
-    if !is_json_window(window.label()) {
-        return Err("请在 JSON 工具窗口中读取内容".into());
-    }
-    Ok(app.state::<WindowState>().json_windows.take(window.label()))
-}
-#[cfg(test)]
-mod json_launch_tests {
-    use super::*;
-    #[test]
-    fn json_windows_keep_separate_inputs_and_deliver_only_once() {
-        let windows = JsonWindows::default();
-        let first = windows.prepare(Some("{\"first\":18446744073709551615}".into()));
-        let second = windows.prepare(Some("{\"second\":2}".into()));
-        let empty = windows.prepare(None);
-        assert_ne!(first, second);
-        assert_ne!(first, empty);
-        assert!(is_json_window(&first));
-        assert!(is_json_window(&second));
-        assert_eq!(windows.take(&second).as_deref(), Some("{\"second\":2}"));
-        assert_eq!(
-            windows.take(&first).as_deref(),
-            Some("{\"first\":18446744073709551615}")
-        );
-        assert_eq!(windows.take(&first), None);
-        assert_eq!(windows.take(&empty), None);
-        let closed = windows.prepare(Some("{}".into()));
-        windows.take(&closed);
-        assert!(windows.inputs.lock().unwrap().is_empty());
-        for label in [
-            "main",
-            "plugin-question-lookup",
-            "plugin-json-tools-",
-            "plugin-json-tools-fake",
-        ] {
-            assert!(!is_json_window(label));
-        }
-    }
-    #[test]
-    fn launch_text_is_ephemeral_verbatim_and_limited_to_json_plugin() {
-        let text = "{\"id\":18446744073709551615,\n\"text\":\"中文\"}".to_owned();
-        assert_eq!(
-            validated_json_launch_input(JSON_PLUGIN_ID, Some(text.clone())).unwrap(),
-            Some(text)
-        );
-        assert!(validated_json_launch_input("calendar", Some("{}".into())).is_err());
-        assert!(validated_json_launch_input(JSON_PLUGIN_ID, Some("中".repeat(400_000))).is_err());
-        assert_eq!(validated_json_launch_input("calendar", None).unwrap(), None);
-    }
 }
 fn screens(window: &WebviewWindow) -> tauri::Result<Vec<Screen>> {
     Ok(window

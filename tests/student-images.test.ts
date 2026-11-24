@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { boxPercent, defaultImageKind, extractStudentParams, imageFor, manualStudentImages, normalizeStudentImages, tokenIdentity } from '../src/renderer/src/student-images'
+import { boxPercent, defaultImageKind, extractStudentParams, imageFor, manualStudentImages, normalizeStudentImages, tokenIdentity } from '../plugins/question-lookup/student-images'
 
 const payload = {
   code: 10000, data: {

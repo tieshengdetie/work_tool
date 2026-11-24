@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { normalizeJudge, parseRequest, requestBody, requestImages, rowId, rowRequest } from '../src/renderer/src/machine-judge'
+import { normalizeJudge, parseRequest, requestBody, requestImages, rowId, rowRequest } from '../plugins/question-lookup/machine-judge'
 
 const judge = (items: unknown[], page_num = 0) => ({ page_num, correctProcess: { correctPerProcess: items } })
 const blank = (judgeRes: unknown, page_num: number, position: unknown = [[10, 20, 50, 60]]) => ({ judgeRes, page_num, position, amendInfo: '正确答案', blankId: 2, questionId: 0 })

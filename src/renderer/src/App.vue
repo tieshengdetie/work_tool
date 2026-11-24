@@ -1,41 +1,29 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Activity, ChevronRight, CircleHelp, Database, ExternalLink, HardDrive, Keyboard, LayoutGrid, Monitor, MoreHorizontal, RefreshCw, Search, Settings2, ShieldCheck, Star, UserRound, X } from '@lucide/vue'
-import { plugins } from '../../shared/plugins'
-import type { AppState, SharedState } from '../../shared/types'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { ArrowLeft, Blocks, Command, Database, HardDrive, Keyboard, ListTree, Search, Settings2, Upload } from '@lucide/vue'
 import { desktop, initialState, unwrap } from './api'
-import { pageActive, useActiveInterval } from './page-activity'
-const DatabaseForm = defineAsyncComponent(() => import('./components/DatabaseForm.vue'))
-const PluginHost = defineAsyncComponent(() => import('./components/PluginHost.vue'))
-const PluginSettings = defineAsyncComponent(() => import('./components/PluginSettings.vue'))
-import PluginIcon from './components/PluginIcon.vue'
+import { packages, reason, type Listing } from './extensions'
+import DatabaseForm from './components/DatabaseForm.vue'
 
 const params = new URLSearchParams(location.search)
-const state = ref<AppState>(structuredClone(initialState))
-const shared = ref<SharedState>({ favorites: [], history: [] })
-const page = ref(params.get('page') === 'settings' ? 'settings' : 'all')
-const settingsTab = ref('database')
-const selectedPlugin = ref(plugins.some(plugin => plugin.id === params.get('plugin')) ? params.get('plugin')! : '')
-const pluginSettingsOpen = ref(false)
-const search = ref('')
-const toast = ref('')
-const busy = ref(false)
-const about = ref(false)
-const refreshing = ref(false)
+const page = ref(params.get('page') === 'settings' ? 'settings' : 'catalog')
+const settingsTab = ref('general')
+const state = ref(structuredClone(initialState))
+const list = ref<Listing[]>([])
+const selected = ref(params.get('plugin') ?? '')
+const packageFile = ref<{ path: string; listing: Listing; digest: string }>()
+const detail = computed(() => packageFile.value?.listing ?? list.value.find(item => item.manifest.id === selected.value))
+const installed = computed(() => list.value.filter(item => item.installed))
+const search = ref(''), category = ref(''), toast = ref(''), failure = ref(''), busy = ref(false), loading = ref(true)
+const categories = computed(() => [...new Set(list.value.map(item => item.manifest.category))])
+const filtered = computed(() => list.value.filter(({ manifest: item }) => (!category.value || category.value === item.category) && `${item.name} ${item.description} ${item.features.flatMap(feature => [feature.name, ...feature.aliases]).join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())))
 const localForm = reactive({ shortcut: initialState.preferences.shortcut, floating: true })
 const shortcutInput = ref<HTMLInputElement>()
 const shortcutRecording = ref(false)
+const stops: (() => void)[] = []
 let shortcutRecordingTask: Promise<void> = Promise.resolve()
+let loadedPreferences = false, revision = 0
 watch(shortcutInput, input => { if (!input && shortcutRecording.value) setShortcutRecording(false) })
-watch([page, selectedPlugin, settingsTab, pluginSettingsOpen], () => { document.querySelector('.content')?.scrollTo({ top: 0 }) }, { flush: 'post' })
-let toastTimer: ReturnType<typeof setTimeout>
-let disposers: (() => void)[] = []
-let loading = false
-let disposed = false
-let preferencesLoaded = false
-const filtered = computed(() => plugins.filter(plugin => `${plugin.name} ${plugin.description} ${plugin.category}`.toLowerCase().includes(search.value.toLowerCase()) && (page.value !== 'favorites' || shared.value.favorites.includes(plugin.id))))
-const usingLocalStorage = computed(() => !state.value.database)
-const currentTitle = computed(() => selectedPlugin.value ? `${plugins.find(plugin => plugin.id === selectedPlugin.value)?.name ?? '应用'}${pluginSettingsOpen.value ? ' · 设置' : ''}` : page.value === 'settings' ? '设置' : page.value === 'favorites' ? '我的收藏' : page.value === 'recent' ? '最近使用' : '已安装应用')
 function formatShortcut(value: string): string {
   const labels: Record<string, string> = { CommandOrControl: state.value.platform === 'darwin' ? 'Cmd' : 'Ctrl', Command: 'Cmd', Meta: 'Cmd', Control: 'Ctrl', Option: 'Alt' }
   return value.split('+').map(key => labels[key] ?? key).join(' + ')
@@ -69,163 +57,167 @@ function captureShortcut(event: KeyboardEvent): void {
   if (!/^(?:[A-Z0-9]|F\d{1,2}|Space|Enter|Tab|Backspace|Delete|Up|Down|Left|Right|Home|End|PageUp|PageDown)$/.test(key)) { notify('暂不支持这个按键，请换一组组合键'); return }
   localForm.shortcut = [event.metaKey ? 'Command' : '', event.ctrlKey ? 'Control' : '', event.altKey ? 'Alt' : '', event.shiftKey ? 'Shift' : '', key].filter(Boolean).join('+')
 }
-function searchTools(): void { selectedPlugin.value = ''; pluginSettingsOpen.value = false; page.value = 'all' }
-function formatHistoryTime(value: string): string {
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '时间未知' : new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
-}
-function notify(message: string): void { toast.value = message; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.value = '' }, 5000) }
-async function refresh(): Promise<void> {
-  if (!pageActive.value || disposed || loading) return
-  loading = true
+
+function notify(message: string) { toast.value = message }
+async function refresh() {
+  const current = ++revision
   try {
-    const next = unwrap(await desktop.state())
-    if (disposed || !pageActive.value) return
-    state.value = next
-    if (!preferencesLoaded) { Object.assign(localForm, next.preferences); preferencesLoaded = true }
-    const value = await desktop.shared()
-    if (disposed || !pageActive.value) return
-    if (value.ok) shared.value = value.data
-    else {
-      if (state.value.database) shared.value = { favorites: [], history: [] }
-      throw new Error(value.error)
-    }
-  } catch (error) { notify((error as Error).message) } finally { loading = false }
+    const [next, catalog] = await Promise.all([desktop.state(), packages.list()])
+    if (current !== revision) return
+    list.value = catalog
+    state.value = unwrap(next)
+    if (!loadedPreferences) { Object.assign(localForm, state.value.preferences); loadedPreferences = true }
+  } catch (error) { if (current === revision) failure.value = reason(error) }
+  finally { if (current === revision) loading.value = false }
 }
-async function run(fn: () => Promise<unknown>, message?: string): Promise<void> {
-  busy.value = true
-  try { await fn(); if (message) notify(message); await refresh() } catch (error) { notify((error as Error).message) } finally { busy.value = false }
+async function run(action: () => Promise<unknown>, message?: string) {
+  if (busy.value) return
+  busy.value = true; toast.value = ''; failure.value = ''
+  try { await action(); if (message) notify(message); await refresh() }
+  catch (error) { failure.value = reason(error) }
+  finally { busy.value = false }
 }
-function navigate(next: string): void { selectedPlugin.value = ''; pluginSettingsOpen.value = false; page.value = next; search.value = ''; about.value = false }
-function handleNavigate(next: string): void {
-  if (next.startsWith('plugin:') && plugins.some(plugin => plugin.id === next.slice(7))) { navigate('all'); open(next.slice(7)) }
-  else { navigate(next); if (next === 'settings') settingsTab.value = 'database' }
+function navigate(next: string) {
+  page.value = next.startsWith('plugin:') ? 'catalog' : ['settings', 'features'].includes(next) ? next : 'catalog'
+  selected.value = next.startsWith('plugin:') ? next.slice(7) : ''
+  packageFile.value = undefined; search.value = ''; category.value = ''; failure.value = ''; toast.value = ''
 }
-function open(id: string): void {
-  selectedPlugin.value = id; pluginSettingsOpen.value = false; void run(async () => { unwrap(await desktop.record(id)) })
+function select(item: Listing) { packageFile.value = undefined; selected.value = item.manifest.id }
+function open(item: Listing, feature = item.manifest.features[0]) {
+  void run(() => packages.open({ key: `${item.manifest.id}/${feature.id}`, plugin: item, feature }))
 }
-function toggleFavorite(id: string): void { void run(async () => { unwrap(await desktop.favorite(id, !shared.value.favorites.includes(id))) }) }
-function detachPlugin(id: string): void { void run(async () => { unwrap(await desktop.openPlugin(id)) }) }
-function pluginSettings(id: string): void { selectedPlugin.value = id; pluginSettingsOpen.value = true; page.value = 'all'; search.value = ''; about.value = false }
-async function reconnect(): Promise<void> { refreshing.value = true; try { notify(unwrap(await desktop.reconnect())); } catch (error) { notify((error as Error).message) } finally { await refresh(); refreshing.value = false } }
-async function saveLocal(): Promise<void> { await run(async () => { unwrap(await desktop.savePreferences({ ...localForm })) }, '本机偏好已保存') }
-function preferencesTab(): void { settingsTab.value = 'general'; Object.assign(localForm, state.value.preferences) }
-function onKey(event: KeyboardEvent): void {
-  if (event.key === 'Escape') { if (about.value) about.value = false; else if (pluginSettingsOpen.value) pluginSettingsOpen.value = false; else if (selectedPlugin.value) selectedPlugin.value = ''; else void desktop.hide() }
-  if ((event.ctrlKey || event.metaKey) && event.key === 'k') { event.preventDefault(); navigate('all'); setTimeout(() => document.querySelector<HTMLInputElement>('.search-input')?.focus(), 0) }
+function importPackage() {
+  void run(async () => {
+    const value = await packages.inspect()
+    if (value) { navigate('catalog'); packageFile.value = { path: value[0], listing: value[1], digest: value[2] }; selected.value = value[1].manifest.id }
+  })
 }
-useActiveInterval(() => { void refresh() }, 30000)
-onMounted(async () => {
-  disposers = [desktop.onChanged(() => { void refresh() }), desktop.onNavigate(handleNavigate), desktop.onNotice(notify), desktop.onShortcutCaptured(captureRegisteredShortcut)]
-  window.addEventListener('keydown', onKey)
-  window.addEventListener('focus', onWindowFocus)
-  window.addEventListener('blur', onWindowBlur)
-  if (selectedPlugin.value) open(selectedPlugin.value)
-  await refresh()
+const matchedInstalled = computed(() => installed.value.find(item => item.manifest.id === detail.value?.manifest.id))
+const permissionNames: Record<string, string> = {
+  storage: '插件存储', 'clipboard.read': '读取文本剪贴板', 'clipboard.write': '写入文本剪贴板',
+  'native.authenticator': '加密保险库、凭据库和文件选择', 'files.readText': '选择并读取文本文件', worker: '平台工作进程',
+  'native.question': '题目接口与分环境数据源', 'database.read': '只读数据库', 'images.remote': '加载外部图片',
+}
+function install(item: Listing) {
+  void run(async () => {
+    await packages.install(item.manifest.id, packageFile.value?.path, packageFile.value?.digest)
+    packageFile.value = undefined
+    selected.value = item.manifest.id
+  }, matchedInstalled.value ? '插件已更新' : '插件已安装')
+}
+const confirmation = ref<{ title: string; text: string; submit: () => void }>()
+function manage(item: Listing, action: 'enable' | 'disable' | 'uninstall') {
+  const submit = () => void run(() => packages.manage(item.manifest.id, action), { enable: '插件已启用', disable: '插件已停用', uninstall: '插件已卸载' }[action])
+  if (action === 'uninstall') confirmation.value = { title: `卸载「${item.manifest.name}」？`, text: '已保存的插件数据会保留。', submit }
+  else submit()
+}
+function clear(item: Listing) {
+  confirmation.value = { title: `永久清除「${item.manifest.name}」的数据？`, text: '此操作不可恢复。', submit: () => void run(() => packages.clear(item.manifest.id), '插件存储数据已清除') }
+}
+function confirmAction() { const submit = confirmation.value?.submit; confirmation.value = undefined; submit?.() }
+function saveLocal() { void run(async () => unwrap(await desktop.savePreferences({ ...localForm })), '设置已保存') }
+function reconnect() { void run(async () => notify(unwrap(await desktop.reconnect()))) }
+function key(event: KeyboardEvent) {
+  if (event.isComposing || event.defaultPrevented) return
+  if (event.key === 'Escape') { if (confirmation.value) confirmation.value = undefined; else if (detail.value) navigate('catalog'); else void desktop.hide() }
+}
+onMounted(() => {
+  stops.push(desktop.onChanged(() => void refresh()), desktop.onNavigate(navigate), desktop.onShortcutCaptured(captureRegisteredShortcut), desktop.onNotice(notify))
+  window.addEventListener('blur', onWindowBlur); window.addEventListener('focus', onWindowFocus)
+  void refresh()
 })
-onUnmounted(() => { disposed = true; if (shortcutRecording.value) setShortcutRecording(false); for (const dispose of disposers) dispose(); window.removeEventListener('keydown', onKey); window.removeEventListener('focus', onWindowFocus); window.removeEventListener('blur', onWindowBlur); clearTimeout(toastTimer) })
+onUnmounted(() => {
+  revision++; stops.forEach(stop => stop()); window.removeEventListener('blur', onWindowBlur); window.removeEventListener('focus', onWindowFocus)
+  if (shortcutRecording.value) setShortcutRecording(false)
+})
 </script>
 
 <template>
-  <div class="app-shell">
-    <header class="app-header">
-      <div class="header-tabs">
-        <button class="management-tab" aria-label="管理中心" @click="navigate('settings')"><span class="mini-brand"><span class="brand-mark"><i></i><i></i><i></i></span></span>管理中心</button>
-        <span class="current-tab">{{ currentTitle }}</span>
-      </div>
-      <div class="header-search">
-        <Search :size="18" />
-        <input v-model="search" class="search-input" placeholder="搜索已安装的应用…" aria-label="搜索应用" @input="searchTools" />
-        <button v-if="search" class="icon-button" aria-label="清空搜索" @click="search = ''"><X :size="16" /></button>
-      </div>
-      <button class="icon-button header-more" title="关于桌面工具" aria-label="关于桌面工具" @click="about = true"><MoreHorizontal :size="21" /></button>
-      <button class="header-brand" aria-label="返回全部应用" @click="navigate('all')"><span class="brand-mark"><i></i><i></i><i></i></span></button>
-    </header>
-
-    <aside class="sidebar">
-      <div class="sidebar-heading"><span>已安装应用 ({{ plugins.length }})</span><button class="icon-button" aria-label="应用说明" @click="about = true"><MoreHorizontal :size="18" /></button></div>
-      <div class="installed-list">
-        <div v-for="plugin in plugins" :key="plugin.id" class="installed-item" :class="{ active: selectedPlugin === plugin.id }">
-          <button class="installed-open" @click="open(plugin.id)"><span class="app-icon small"><PluginIcon :id="plugin.id" :size="20" /></span><span>{{ plugin.name }}</span></button>
-          <button v-if="plugin.externalDatabase" class="icon-button installed-settings" :aria-label="`${plugin.name}的数据源设置`" @click="pluginSettings(plugin.id)"><Settings2 :size="14" /></button>
-        </div>
-      </div>
-      <nav class="main-nav" aria-label="主导航">
-        <button :class="{ active: page === 'all' && !selectedPlugin }" @click="navigate('all')"><LayoutGrid :size="17" />全部应用</button>
-        <button :class="{ active: page === 'favorites' && !selectedPlugin }" @click="navigate('favorites')"><Star :size="17" />我的收藏</button>
-        <button :class="{ active: page === 'recent' && !selectedPlugin }" @click="navigate('recent')"><Activity :size="17" />最近使用</button>
+  <main class="manager" aria-label="WorkTool 管理中心" @keydown="key">
+    <header class="manager-bar">
+      <span class="manager-brand"><span class="wt-symbol"><Command :size="19" /></span><strong>WorkTool</strong></span>
+      <nav aria-label="管理中心">
+        <button :aria-current="page === 'catalog' ? 'page' : undefined" @click="navigate('catalog')"><Blocks :size="16" />插件中心</button>
+        <button :aria-current="page === 'features' ? 'page' : undefined" @click="navigate('features')"><ListTree :size="16" />所有功能</button>
+        <button :aria-current="page === 'settings' ? 'page' : undefined" @click="navigate('settings')"><Settings2 :size="16" />设置</button>
       </nav>
-      <div class="sidebar-bottom">
-        <span class="user-avatar"><UserRound :size="21" /></span>
-        <div class="local-account"><strong>本机工作区</strong><span>{{ state.status.connected ? '数据库已连接' : usingLocalStorage ? '本机存储' : '数据库未连接' }}</span></div>
-        <button :class="['icon-button', { active: page === 'settings' }]" aria-label="设置" title="设置" @click="navigate('settings')"><Settings2 :size="19" /></button>
-      </div>
-    </aside>
-
-    <div class="main-shell">
-      <main class="content" :class="{ 'settings-content': page === 'settings' && !selectedPlugin }">
-        <KeepAlive>
-          <PluginHost v-if="selectedPlugin === 'question-lookup' && !pluginSettingsOpen" key="question-lookup" id="question-lookup" @back="navigate('all')" @settings="pluginSettings('question-lookup')" />
-        </KeepAlive>
-        <PluginSettings v-if="selectedPlugin && pluginSettingsOpen" :key="`settings:${selectedPlugin}`" :id="selectedPlugin" :profile="state.pluginDatabases[selectedPlugin] ?? null" :configured="state.storedConnections.includes(`plugin:${selectedPlugin}`)" @back="pluginSettingsOpen = false" @saved="refresh" />
-        <PluginHost v-else-if="selectedPlugin && selectedPlugin !== 'question-lookup'" :key="selectedPlugin" :id="selectedPlugin" @back="navigate('all')" @settings="pluginSettings(selectedPlugin)" />
-        <template v-else-if="!selectedPlugin && page === 'settings'">
-          <header class="page-heading"><h1>设置</h1></header>
-          <nav class="settings-nav" aria-label="设置分类">
-            <button :class="{ active: settingsTab === 'database' }" @click="settingsTab = 'database'"><Database :size="16" />默认数据库</button>
-            <button :class="{ active: settingsTab === 'general' }" @click="preferencesTab"><Keyboard :size="16" />桌面与快捷键</button>
-          </nav>
-          <div class="settings-main">
-            <template v-if="settingsTab === 'general'">
-              <section class="settings-card">
-                <div class="section-title"><div><h2>桌面与快捷键</h2><p>仅保存在当前电脑。</p></div><span class="pill"><HardDrive :size="13" />本机设置</span></div>
-                <form @submit.prevent="saveLocal">
-                  <label class="field shortcut-field"><span>唤起应用列表快捷键</span><input ref="shortcutInput" :value="formatShortcut(localForm.shortcut)" readonly aria-label="唤起应用列表快捷键" placeholder="点击这里，然后按下组合键" @focus="setShortcutRecording(true)" @blur="setShortcutRecording(false)" @keydown="captureShortcut" /><small>{{ shortcutRecording ? '正在录制快捷键，按下组合键后点击「保存设置」。' : '点击输入框，直接按下组合键，保存后立即生效。' }}</small></label>
-                  <button class="text-button reset-shortcut" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button>
-                  <label class="tls-option"><input v-model="localForm.floating" type="checkbox" /><span><strong>显示桌面悬浮按钮</strong><small>拖动后自动吸附屏幕边缘，并记住位置。</small></span><Monitor :size="20" /></label>
-                  <div class="form-actions"><button class="button primary" type="submit" :disabled="busy">保存设置</button></div>
-                </form>
-              </section>
-              <div class="info-note"><CircleHelp :size="16" /><p>如果快捷键被其他应用占用，保存时会提示，并保留原来的快捷键。</p></div>
-            </template>
-            <template v-else>
-              <section class="settings-card">
-                <DatabaseForm scope="app" :configured="state.storedConnections.includes('app')" :profile="state.database" @saved="refresh" />
-              </section>
-              <div v-if="settingsTab === 'database'" class="settings-footnote"><ShieldCheck :size="16" /><p>连接信息在本机加密保存。切换数据库不会自动迁移已有数据。</p></div>
-            </template>
-          </div>
-        </template>
-
-        <template v-else-if="!selectedPlugin && page === 'recent'">
-          <header class="page-heading"><h1>最近使用</h1><span class="section-meta">最多显示 30 条记录</span></header>
-          <div v-if="!shared.history.length" class="empty-state"><Activity :size="31" /><h2>暂无使用记录</h2><p>{{ state.status.connected || usingLocalStorage ? '打开应用后，记录会显示在这里。' : '数据库连接中断，暂时无法保存使用记录。' }}</p><button class="button secondary" @click="navigate(state.status.connected || usingLocalStorage ? 'all' : 'settings')">{{ state.status.connected || usingLocalStorage ? '查看应用' : '配置数据库' }}</button></div>
-          <div v-else class="history-list"><button v-for="item in shared.history" :key="item.id" class="history-row" @click="open(item.pluginId)"><span class="app-icon"><PluginIcon :id="item.pluginId" :size="22" /></span><span><strong>{{ plugins.find(plugin => plugin.id === item.pluginId)?.name ?? '内置应用' }}</strong><small>{{ item.action }}</small></span><time :datetime="item.createdAt">{{ formatHistoryTime(item.createdAt) }}</time><ChevronRight :size="16" /></button></div>
-        </template>
-
-        <template v-else-if="!selectedPlugin">
-          <div v-if="page === 'all' && !search" class="overview-banners">
-            <button class="overview-banner workspace-banner" aria-label="查看应用说明" @click="about = true"><div><h1>桌面工具</h1><p>{{ plugins.length }} 个已安装应用</p><span>查看应用说明<ChevronRight :size="13" /></span></div><span class="banner-window" aria-hidden="true"><LayoutGrid :size="38" /></span></button>
-            <button class="overview-banner database-banner" aria-label="管理默认数据库连接" @click="navigate('settings'); settingsTab = 'database'"><div><h2>{{ state.status.connected ? '数据库已连接' : usingLocalStorage ? '使用本机存储' : '数据库连接中断' }}</h2><p>{{ state.status.connected ? '收藏、设置和使用记录已共享' : usingLocalStorage ? '收藏、设置和使用记录保存在本机' : '恢复连接后继续保存应用数据' }}</p><span>{{ state.status.connected ? '管理连接' : usingLocalStorage ? '配置数据库（可选）' : '重新连接' }}<ChevronRight :size="13" /></span></div><Database class="banner-database" :size="66" aria-hidden="true" /></button>
-          </div>
-          <header class="tools-heading"><h2>{{ search ? '搜索结果' : page === 'favorites' ? '我的收藏' : '已安装应用' }}<span>{{ filtered.length }}</span></h2><button v-if="state.database && !state.status.connected" class="text-button" :disabled="refreshing" @click="reconnect"><RefreshCw :size="14" :class="{ spin: refreshing }" />重新连接数据库</button><span v-else class="section-meta">本机内置</span></header>
-          <div v-if="filtered.length" class="app-list">
-            <article v-for="plugin in filtered" :key="plugin.id" class="application-row">
-              <button class="application-open" @click="open(plugin.id)"><span class="app-icon"><PluginIcon :id="plugin.id" :size="26" /></span><span class="application-copy"><strong>{{ plugin.name }}</strong><small>{{ plugin.description }}</small></span></button>
-            <div class="application-actions"><button class="icon-button favorite-button" :class="{ starred: shared.favorites.includes(plugin.id) }" :disabled="busy" :aria-label="shared.favorites.includes(plugin.id) ? '取消收藏' : '收藏应用'" title="收藏应用" @click="toggleFavorite(plugin.id)"><Star :size="17" /></button><button class="icon-button" aria-label="在独立窗口打开" title="在独立窗口打开" @click="detachPlugin(plugin.id)"><ExternalLink :size="17" /></button><button v-if="plugin.externalDatabase" class="icon-button" aria-label="应用数据源设置" title="应用数据源设置" @click="pluginSettings(plugin.id)"><Settings2 :size="17" /></button></div>
-            </article>
-          </div>
-          <div v-else class="empty-state"><Search v-if="search" :size="31" /><Star v-else :size="31" /><h2>{{ search ? '没有找到相关应用' : '暂无收藏' }}</h2><p>{{ search ? '请试试其他名称或关键词。' : usingLocalStorage ? '点击应用右侧的星标即可收藏，数据会保存在本机。' : '数据库连接中断，暂时无法保存收藏。' }}</p><button class="button secondary" @click="navigate('all')">查看全部应用</button></div>
-          <template v-if="page === 'all' && !search">
-            <header class="tools-heading quick-heading"><h2>常用设置</h2></header>
-            <div class="quick-links"><button @click="navigate('settings'); settingsTab = 'database'"><span class="quick-icon"><Database :size="22" /></span><span><strong>默认数据库</strong><small>应用数据、收藏与使用记录</small></span><ChevronRight :size="16" /></button><button @click="navigate('settings'); preferencesTab()"><span class="quick-icon"><Keyboard :size="22" /></span><span><strong>桌面与快捷键</strong><small>悬浮按钮、全局唤起快捷键</small></span><ChevronRight :size="16" /></button></div>
-          </template>
-        </template>
-      </main>
+    </header>
+    <div v-if="confirmation" class="wt-dialog-backdrop" @click.self="confirmation = undefined">
+      <section class="wt-dialog" role="alertdialog" aria-modal="true" aria-labelledby="manage-dialog-title"><h2 id="manage-dialog-title">{{ confirmation.title }}</h2><p>{{ confirmation.text }}</p><div class="tag-row"><button class="button secondary" @click="confirmation = undefined">取消</button><button class="button primary" @click="confirmAction">确认</button></div></section>
     </div>
-  </div>
-  <div v-if="about" class="modal-backdrop" @click.self="about = false">
-    <section class="about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="icon-button modal-close" aria-label="关闭说明" @click="about = false"><X :size="18" /></button><span class="header-brand"><span class="brand-mark"><i></i><i></i><i></i></span></span><h2 id="about-title">桌面工具<span>版本 {{ state.version }}</span></h2><div class="about-details"><h3>内置应用</h3><p>当前提供工作区连通检查示例，可检查数据保存、外部查询和独立窗口。后续应用随版本更新。</p><h3>数据存储</h3><p>连接信息在本机加密保存。配置默认数据库后应用数据写入 MySQL，未配置时写入本机；外部数据源仅用于查询。</p></div><button class="button primary" @click="about = false">知道了</button></section>
-  </div>
-  <Transition name="toast"><div v-if="toast" class="toast-message" role="status"><CircleHelp :size="17" />{{ toast }}<button class="icon-button" aria-label="关闭提示" @click="toast = ''"><X :size="15" /></button></div></Transition>
+    <div v-if="failure || toast" class="manager-status" :class="{ 'status-error': failure }" :role="failure ? 'alert' : 'status'">{{ failure || toast }}</div>
+    <div v-if="page === 'catalog'" class="manager-split">
+      <aside class="manager-side">
+        <h2>已安装 <span>{{ installed.length }}</span></h2>
+        <p v-if="loading" class="quiet">正在读取插件…</p>
+        <p v-else-if="!installed.length" class="quiet">暂无已安装插件</p>
+        <button v-for="item in installed" :key="item.manifest.id" class="installed-link" :class="{ selected: selected === item.manifest.id }" @click="select(item)">
+          <img :src="item.iconUrl" alt="" width="29" height="29" /><span>{{ item.manifest.name }}</span><small :class="{ active: item.running }">{{ item.running ? '运行中' : item.enabled ? '就绪' : '已停用' }}</small>
+        </button>
+      </aside>
+      <section class="manager-content">
+        <template v-if="detail">
+          <button class="text-button" @click="navigate('catalog')"><ArrowLeft :size="15" />返回插件目录</button>
+          <header class="plugin-detail-heading">
+            <img :src="detail.iconUrl" alt="" width="64" height="64" />
+            <div><h1>{{ detail.manifest.name }}</h1><div class="tag-row"><span class="wt-label">{{ detail.manifest.version }}</span><span class="wt-label">{{ detail.source === 'official' ? 'WorkTool 官方' : '本地插件包' }}</span><span class="wt-label">{{ detail.manifest.category }}</span></div></div>
+          </header>
+          <p class="detail-description">{{ detail.manifest.description }}</p>
+          <div class="tag-row detail-actions">
+            <button v-if="packageFile || !detail.installed || detail.catalogVersion && detail.catalogVersion !== detail.manifest.version" class="button primary" :disabled="busy || !!matchedInstalled?.running" @click="install(detail)">{{ matchedInstalled ? '更新' : '安装' }}</button>
+            <button v-if="detail.installed && detail.enabled && !packageFile" class="button primary" :disabled="busy" @click="open(detail)">打开</button>
+            <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, detail.enabled ? 'disable' : 'enable')">{{ detail.enabled ? '停用' : '启用' }}</button>
+            <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, 'uninstall')">卸载</button>
+            <button v-if="detail.manifest.permissions.includes('storage') && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="clear(detail)">清除存储数据</button>
+          </div>
+          <p v-if="detail.running" class="quiet">正在运行 {{ detail.running }} 个工作区</p>
+          <section class="detail-section"><h2>功能入口</h2><div v-for="entry in detail.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><button v-if="detail.installed && detail.enabled" class="text-button" :disabled="busy" @click="open(detail, entry)">打开</button></div></section>
+          <section class="detail-section"><h2>权限</h2><div class="tag-row"><span v-for="permission in detail.manifest.permissions" :key="permission" class="wt-label">{{ permissionNames[permission] || permission }}</span><span v-if="!detail.manifest.permissions.length" class="quiet">无额外权限</span></div></section>
+        </template>
+        <template v-else>
+          <header class="manager-heading"><h1>插件目录</h1><button class="button secondary" :disabled="busy" @click="importPackage"><Upload :size="16" />安装本地包</button></header>
+          <label class="manager-search"><Search :size="17" /><input v-model="search" placeholder="搜索插件或功能" aria-label="搜索插件或功能" /></label>
+          <div class="tag-row categories"><button class="wt-label" :class="{ selected: category === '' }" @click="category = ''">全部</button><button v-for="item in categories" :key="item" class="wt-label" :class="{ selected: category === item }" @click="category = item">{{ item }}</button></div>
+          <h2>{{ search ? '搜索结果' : '可安装与已安装插件' }}</h2>
+          <div class="plugin-directory">
+            <button v-for="item in filtered" :key="item.manifest.id" class="directory-card" @click="select(item)"><img :src="item.iconUrl" alt="" width="43" height="43" /><span><strong>{{ item.manifest.name }}</strong><small>{{ item.manifest.description }}</small></span><span class="wt-label">{{ item.installed ? '已安装' : '可安装' }}</span></button>
+          </div>
+          <p v-if="!loading && !filtered.length" class="quiet">没有符合条件的插件</p>
+        </template>
+      </section>
+    </div>
+    <div v-else-if="page === 'features'" class="manager-content feature-list">
+      <header class="manager-heading"><h1>所有功能</h1></header>
+      <label class="manager-search"><Search :size="17" /><input v-model="search" placeholder="搜索名称或别名" aria-label="搜索名称或别名" /></label>
+      <section v-for="item in filtered.filter(entry => entry.installed)" :key="item.manifest.id" class="detail-section">
+        <h2 class="feature-plugin"><img :src="item.iconUrl" alt="" width="27" height="27" />{{ item.manifest.name }}</h2>
+        <div v-for="entry in item.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><span v-if="entry.input" class="wt-label">{{ entry.input.kind === 'json-container' ? 'JSON 对象或数组' : `前缀 ${entry.input.prefix}` }} · {{ entry.input.maxBytes.toLocaleString() }} B</span><button class="text-button" :disabled="busy || !item.enabled" @click="open(item, entry)">打开</button></div>
+      </section>
+      <p v-if="!loading && !filtered.some(item => item.installed)" class="quiet">没有符合条件的已安装功能</p>
+    </div>
+    <div v-else class="manager-split">
+      <aside class="manager-side settings-side"><h2>宿主设置</h2>
+        <button :class="{ selected: settingsTab === 'general' }" @click="settingsTab = 'general'"><Keyboard :size="17" />桌面与快捷键</button>
+        <button :class="{ selected: settingsTab === 'database' }" @click="settingsTab = 'database'"><Database :size="17" />默认数据库</button>
+        <button :class="{ selected: settingsTab === 'storage' }" @click="settingsTab = 'storage'"><HardDrive :size="17" />存储状态</button>
+        <h2>插件数据源</h2><button v-for="item in installed.filter(item => item.manifest.externalDatabase)" :key="item.manifest.id" :class="{ selected: settingsTab === item.manifest.id }" @click="settingsTab = item.manifest.id">{{ item.manifest.name }}</button>
+      </aside>
+      <section class="manager-content">
+        <template v-if="settingsTab === 'general'">
+          <header class="manager-heading"><h1>桌面与快捷键</h1></header>
+          <form class="settings-lines" @submit.prevent="saveLocal">
+            <label class="settings-line"><span><strong>全局唤起快捷键</strong><small>{{ shortcutRecording ? '请按下新的组合键' : '点击输入框后录入组合键' }}</small></span><input ref="shortcutInput" :value="formatShortcut(localForm.shortcut)" aria-label="全局唤起快捷键" readonly @focus="setShortcutRecording(true)" @blur="setShortcutRecording(false)" @keydown="captureShortcut" /></label>
+            <label class="settings-line"><span><strong>桌面悬浮按钮</strong><small>拖动后自动吸边并记住位置</small></span><input v-model="localForm.floating" type="checkbox" /></label>
+            <div class="form-actions"><button class="button secondary" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button><button class="button primary" :disabled="busy" type="submit">保存设置</button></div>
+          </form>
+        </template>
+        <template v-else-if="settingsTab === 'storage'"><header class="manager-heading"><h1>存储状态</h1></header><div class="settings-line"><span><strong>{{ state.database ? 'MySQL 存储' : '本机存储' }}</strong><small>{{ state.database ? state.status.message : '收藏、历史和插件数据保存在本机' }}</small></span><button v-if="state.database && !state.status.connected" class="button secondary" :disabled="busy" @click="reconnect">重新连接</button><span v-else class="wt-label">可用</span></div></template>
+        <template v-else>
+          <header class="manager-heading"><h1>{{ settingsTab === 'database' ? '默认数据库' : installed.find(item => item.manifest.id === settingsTab)?.manifest.name }}</h1></header>
+          <DatabaseForm :key="settingsTab" :scope="settingsTab === 'database' ? 'app' : `plugin:${settingsTab}`" :profile="settingsTab === 'database' ? state.database : state.pluginDatabases[settingsTab] ?? null" :configured="state.storedConnections.includes(settingsTab === 'database' ? 'app' : `plugin:${settingsTab}`)" @saved="refresh" />
+          <DatabaseForm v-if="settingsTab === 'question-lookup'" scope="plugin:question-lookup:production" :profile="state.pluginDatabases['question-lookup:production'] ?? null" :configured="state.storedConnections.includes('plugin:question-lookup:production')" @saved="refresh" />
+        </template>
+      </section>
+    </div>
+  </main>
 </template>

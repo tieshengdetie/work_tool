@@ -1,19 +1,13 @@
+pub use crate::mysql::connect;
+use crate::mysql::{db_error, row_json};
 use crate::{
-    models::{
-        AppResult, DatabaseInput, DatabaseStatus, HistoryItem, QueryEnvironment, QuestionLookup,
-        SharedState,
-    },
+    models::{AppResult, DatabaseStatus, HistoryItem, SharedState},
     query::validate_query,
 };
-use base64::{engine::general_purpose::STANDARD, Engine};
-use chrono::{DateTime, Utc};
 use futures_util::TryStreamExt;
-use serde_json::{json, Map, Value};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
-use sqlx::{
-    mysql::{MySqlConnectOptions, MySqlPoolOptions, MySqlRow, MySqlSslMode},
-    Column, ConnectOptions, Connection, MySqlPool, Row, TypeInfo, ValueRef,
-};
+use sqlx::{Acquire, MySqlPool, Row};
 use std::{collections::BTreeMap, time::Duration};
 
 pub struct DatabaseManager {
@@ -27,67 +21,6 @@ impl Default for DatabaseManager {
             status: DatabaseStatus::default(),
         }
     }
-}
-pub fn db_error(error: sqlx::Error) -> String {
-    match error {
-        sqlx::Error::Database(error) => {
-            if let Some(mysql) = error.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>() {
-                match mysql.number() {
-                    1045 => "账号或密码错误，或账号没有连接权限".into(),
-                    1049 => "数据库不存在，请先创建数据库".into(),
-                    1044 | 1142 | 1227 => "账号权限不足，请检查对应数据库的授权".into(),
-                    3024 => "查询超过执行时间限制，请缩小查询范围".into(),
-                    number => format!("数据库错误（{number}）：{}", mysql.message()),
-                }
-            } else {
-                format!("数据库操作失败：{error}")
-            }
-        }
-        sqlx::Error::ColumnDecode { index, source } => {
-            format!("数据库字段 `{index}` 数据格式无法解析：{source}")
-        }
-        sqlx::Error::ColumnNotFound(index) => format!("数据库返回结果缺少字段：{index}"),
-        sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut | sqlx::Error::PoolClosed => {
-            "数据库无法连接，请检查地址、端口、网络和服务状态".into()
-        }
-        sqlx::Error::Tls(_) => "加密连接或证书验证失败，请检查服务器证书".into(),
-        error => format!("数据库操作失败，请检查连接和数据格式：{error}"),
-    }
-}
-pub async fn connect(config: &DatabaseInput) -> AppResult<MySqlPool> {
-    config.validate()?;
-    let options = MySqlConnectOptions::new()
-        .host(config.host.trim())
-        .port(config.port)
-        .username(config.user.trim())
-        .password(config.password.as_deref().unwrap_or(""))
-        .database(config.database.trim())
-        .charset("utf8mb4")
-        .collation("utf8mb4_unicode_ci")
-        .ssl_mode(if config.tls {
-            MySqlSslMode::VerifyIdentity
-        } else {
-            MySqlSslMode::Disabled
-        })
-        .disable_statement_logging();
-    let future = MySqlPoolOptions::new()
-        .max_connections(3)
-        .min_connections(0)
-        .acquire_timeout(Duration::from_secs(6))
-        .idle_timeout(Duration::from_secs(30))
-        .after_connect(|connection, _meta| {
-            Box::pin(async move {
-                sqlx::query("SET time_zone = '+00:00'")
-                    .execute(&mut *connection)
-                    .await?;
-                Ok(())
-            })
-        })
-        .connect_with(options);
-    tokio::time::timeout(Duration::from_secs(8), future)
-        .await
-        .map_err(|_| "数据库连接超时，请检查网络和服务状态")?
-        .map_err(db_error)
 }
 pub async fn migrate(pool: &MySqlPool, database: &str) -> AppResult<()> {
     let mut connection = pool.acquire().await.map_err(db_error)?;
@@ -206,6 +139,15 @@ impl DatabaseManager {
             .map_err(db_error)?;
         Ok(())
     }
+    pub async fn clear_plugin_data(&mut self, id: &str) -> AppResult<()> {
+        self.check().await?;
+        sqlx::query("DELETE FROM wt_plugin_data WHERE plugin_id = ?")
+            .bind(id)
+            .execute(&self.app_pool()?)
+            .await
+            .map_err(db_error)?;
+        Ok(())
+    }
     pub async fn get(&mut self, id: &str, key: &str) -> AppResult<Value> {
         self.check().await?;
         let result: Option<sqlx::types::Json<Value>> = sqlx::query_scalar(
@@ -218,24 +160,40 @@ impl DatabaseManager {
         .map_err(db_error)?;
         Ok(result.map(|v| v.0).unwrap_or(Value::Null))
     }
-    pub async fn calendar_update_schedule(
-        &mut self, key: &str, date: &str,
-        expected: Option<&crate::calendar_schedule::Schedule>, event: Option<&crate::calendar_schedule::Schedule>,
-    ) -> AppResult<Value> {
+    pub async fn compare_and_set(
+        &mut self,
+        id: &str,
+        key: &str,
+        expected: Value,
+        value: Value,
+    ) -> AppResult<bool> {
         self.check().await?;
         let pool = self.app_pool()?;
-        let mut tx = pool.begin().await.map_err(db_error)?;
-        // 先确保月份行存在，再锁行，避免两台设备同时新增时覆盖彼此的日程。
-        sqlx::query("INSERT IGNORE INTO wt_plugin_data (plugin_id, data_key, value) VALUES ('calendar', ?, JSON_ARRAY())")
-            .bind(key).execute(&mut *tx).await.map_err(db_error)?;
+        let mut transaction = pool.begin().await.map_err(db_error)?;
+        // Materialize the key before locking so two writers can also compare against an absent value.
+        sqlx::query("INSERT IGNORE INTO wt_plugin_data (plugin_id, data_key, value) VALUES (?, ?, CAST('null' AS JSON))")
+            .bind(id).bind(key).execute(&mut *transaction).await.map_err(db_error)?;
         let current: sqlx::types::Json<Value> = sqlx::query_scalar(
-            "SELECT value FROM wt_plugin_data WHERE plugin_id = 'calendar' AND data_key = ? FOR UPDATE",
-        ).bind(key).fetch_one(&mut *tx).await.map_err(db_error)?;
-        let result = crate::calendar_schedule::update(current.0, date, expected, event)?;
-        sqlx::query("UPDATE wt_plugin_data SET value = ? WHERE plugin_id = 'calendar' AND data_key = ?")
-            .bind(sqlx::types::Json(&result)).bind(key).execute(&mut *tx).await.map_err(db_error)?;
-        tx.commit().await.map_err(db_error)?;
-        Ok(result)
+            "SELECT value FROM wt_plugin_data WHERE plugin_id = ? AND data_key = ? FOR UPDATE",
+        )
+        .bind(id)
+        .bind(key)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(db_error)?;
+        if current.0 != expected {
+            transaction.rollback().await.map_err(db_error)?;
+            return Ok(false);
+        }
+        sqlx::query("UPDATE wt_plugin_data SET value = ? WHERE plugin_id = ? AND data_key = ?")
+            .bind(sqlx::types::Json(value))
+            .bind(id)
+            .bind(key)
+            .execute(&mut *transaction)
+            .await
+            .map_err(db_error)?;
+        transaction.commit().await.map_err(db_error)?;
+        Ok(true)
     }
     pub async fn set(&mut self, id: &str, key: &str, value: Value) -> AppResult<()> {
         if value.to_string().len() > 1024 * 1024 {
@@ -291,142 +249,4 @@ impl DatabaseManager {
             .await
             .map_err(|_| "查询已超时，请缩小查询范围")?
     }
-
-    pub async fn question_lookup(
-        &self,
-        question_id: &str,
-        scan_req_id: Option<&str>,
-        target: Option<&str>,
-        environment: QueryEnvironment,
-    ) -> AppResult<QuestionLookup> {
-        if question_id.is_empty() || !question_id.bytes().all(|byte| byte.is_ascii_digit()) {
-            return Err("question_id 必须是数字".into());
-        }
-        let scan = scan_req_id.filter(|value| !value.is_empty());
-        if scan.is_some_and(|value| !value.bytes().all(|byte| byte.is_ascii_digit())) {
-            return Err("scan_req_id 必须是数字".into());
-        }
-        let target = target.unwrap_or("both");
-        if !matches!(target, "processed" | "judge" | "both") {
-            return Err("查询类型不正确".into());
-        }
-        if target == "judge" && scan.is_none() {
-            return Err("查询 judge_req_resps 前请填写 scan_req_id".into());
-        }
-        let pool = self
-            .pools
-            .get(environment.database_scope())
-            .ok_or(match environment {
-                QueryEnvironment::Test => "请先在连接设置中配置测试环境数据库",
-                QueryEnvironment::Production => "请先在连接设置中配置正式环境数据库",
-            })?;
-        let processed = if target != "judge" {
-            let processed_rows = sqlx::query(
-                "SELECT * FROM processed_data WHERE question_id = CAST(? AS UNSIGNED) LIMIT 200",
-            )
-            .bind(question_id)
-            .fetch_all(pool)
-            .await
-            .map_err(|error| format!("查询 processed_data 失败：{}", db_error(error)))?;
-            processed_rows
-                .iter()
-                .map(row_json)
-                .collect::<AppResult<Vec<_>>>()
-                .map_err(|error| format!("读取 processed_data 结果失败：{error}"))?
-        } else {
-            Vec::new()
-        };
-        // processed_data is independent of scan_req_id. Only query judge_req_resps
-        // when the user supplied both identifiers.
-        let resolved_scan = scan.map(str::to_owned);
-        let judge_rows = if target != "processed" {
-            let scan = scan.ok_or("查询 judge_req_resps 前请填写 scan_req_id")?;
-            sqlx::query("SELECT * FROM judge_req_resps WHERE question_id = CAST(? AS UNSIGNED) AND scan_req_id = CAST(? AS UNSIGNED) ORDER BY id DESC LIMIT 200")
-                .bind(question_id).bind(scan).fetch_all(pool).await.map_err(|error| format!("查询 judge_req_resps 失败：{}", db_error(error)))?
-        } else {
-            Vec::new()
-        };
-        let judge = judge_rows
-            .iter()
-            .map(row_json)
-            .collect::<AppResult<Vec<_>>>()
-            .map_err(|error| format!("读取 judge_req_resps 结果失败：{error}"))?;
-        Ok(QuestionLookup {
-            question_id: question_id.to_owned(),
-            scan_req_id: resolved_scan,
-            processed,
-            judge,
-        })
-    }
-}
-fn row_json(row: &MySqlRow) -> AppResult<Value> {
-    let mut object = Map::new();
-    for column in row.columns() {
-        let index = column.ordinal();
-        let raw = row.try_get_raw(index).map_err(db_error)?;
-        let value = if raw.is_null() {
-            Value::Null
-        } else {
-            match column.type_info().name() {
-                "TINYINT" | "SMALLINT" | "MEDIUMINT" | "INT" | "BIGINT" => {
-                    let n: i64 = row.try_get(index).map_err(db_error)?;
-                    if n.unsigned_abs() > 9_007_199_254_740_991 {
-                        json!(n.to_string())
-                    } else {
-                        json!(n)
-                    }
-                }
-                "TINYINT UNSIGNED" | "SMALLINT UNSIGNED" | "MEDIUMINT UNSIGNED"
-                | "INT UNSIGNED" | "BIGINT UNSIGNED" => {
-                    let n: u64 = row.try_get(index).map_err(db_error)?;
-                    if n > 9_007_199_254_740_991 {
-                        json!(n.to_string())
-                    } else {
-                        json!(n)
-                    }
-                }
-                "FLOAT" => json!(row.try_get::<f32, _>(index).map_err(db_error)?),
-                "DOUBLE" => json!(row.try_get::<f64, _>(index).map_err(db_error)?),
-                "DECIMAL" => json!(row
-                    .try_get::<sqlx::types::BigDecimal, _>(index)
-                    .map_err(db_error)?
-                    .to_string()),
-                "JSON" => match row.try_get::<sqlx::types::Json<Value>, _>(index) {
-                    Ok(value) => value.0,
-                    Err(_) => {
-                        let text: String = row.try_get(index).map_err(db_error)?;
-                        serde_json::from_str(&text).unwrap_or(Value::String(text))
-                    }
-                },
-                "DATE" => json!(row
-                    .try_get::<chrono::NaiveDate, _>(index)
-                    .map_err(db_error)?
-                    .to_string()),
-                "DATETIME" => json!(row
-                    .try_get::<chrono::NaiveDateTime, _>(index)
-                    .map_err(db_error)?
-                    .to_string()),
-                "TIMESTAMP" => json!(row
-                    .try_get::<DateTime<Utc>, _>(index)
-                    .map_err(db_error)?
-                    .to_rfc3339()),
-                "TIME" => json!(row
-                    .try_get::<chrono::NaiveTime, _>(index)
-                    .map_err(db_error)?
-                    .to_string()),
-                "BINARY" | "VARBINARY" | "BLOB" | "TINYBLOB" | "MEDIUMBLOB" | "LONGBLOB"
-                | "BIT" => {
-                    json!({ "encoding": "base64", "data": STANDARD.encode(row.try_get::<Vec<u8>, _>(index).map_err(db_error)?) })
-                }
-                _ => json!(row.try_get::<String, _>(index).map_err(db_error)?),
-            }
-        };
-        // 重复列名保留首列，其余按序号后缀保留，避免悄悄覆盖查询结果。
-        let mut name = column.name().to_owned();
-        if object.contains_key(&name) {
-            name = format!("{name}_{}", index + 1);
-        }
-        object.insert(name, value);
-    }
-    Ok(Value::Object(object))
 }
