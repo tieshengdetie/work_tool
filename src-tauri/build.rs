@@ -45,7 +45,6 @@ fn main() {
         "list_installed_apps",
         "open_installed_app",
         "open_management",
-        "open_plugin",
         "plugin_catalog",
         "plugin_clear_data",
         "plugin_inspect",
@@ -59,7 +58,6 @@ fn main() {
         "runtime_window",
         "save_preferences",
         "set_shortcut_recording",
-        "shared_state",
         "toggle_panel",
         "window_activity",
     ];

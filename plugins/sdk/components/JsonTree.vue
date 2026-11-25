@@ -141,7 +141,7 @@ function finishEdit(event: KeyboardEvent, line: JsonLine): void {
   }
 }
 
-function finishKey(event: KeyboardEvent, line: JsonLine): void {
+function finishKey(event: KeyboardEvent): void {
   if (event.key === 'Enter') { event.preventDefault(); (event.currentTarget as HTMLElement).blur() }
 }
 
@@ -203,7 +203,7 @@ function imageValue(value: unknown, key: string): boolean {
 
       <div class="json-code-content" :style="{ paddingLeft: `${line.depth * 18}px` }">
         <template v-if="line.kind === 'container'">
-          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event, line)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
+          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
           <span class="json-syntax-punctuation">{{ line.opening }}</span>
           <template v-if="line.collapsed">
             <span class="json-syntax-folded"> … {{ line.itemCount }} 项 </span>
@@ -217,7 +217,7 @@ function imageValue(value: unknown, key: string): boolean {
         </template>
 
         <template v-else>
-          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event, line)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
+          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
           <span v-if="props.editable" class="json-editable-value" :class="[`json-type-${valueType(line.value)}`, { 'json-editable-image': imageValue(line.value, line.fieldKey) }]" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑 ${line.fieldKey || '值'}`" @blur="editValue(line, $event)" @keydown="finishEdit($event, line)" @mouseenter="previewImage($event, line)" @mouseleave="emit('leave')">{{ primitive(line.value) }}</span>
           <span
             v-else-if="imageValue(line.value, line.fieldKey)"

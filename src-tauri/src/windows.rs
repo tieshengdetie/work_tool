@@ -415,10 +415,6 @@ pub async fn open_management(
     Ok(())
 }
 #[tauri::command]
-pub async fn open_plugin(app: AppHandle, window: WebviewWindow, id: String) -> AppResult<()> {
-    launch_application(app, window, id, None, None, Some(true)).await
-}
-#[tauri::command]
 pub async fn hide_window(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
     if window.label() == "launcher" {
         dismiss_launcher(&app);

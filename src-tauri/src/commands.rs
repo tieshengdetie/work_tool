@@ -86,14 +86,6 @@ pub async fn choose_storage_directory(
     Ok(true)
 }
 #[tauri::command]
-pub async fn shared_state(
-    window: WebviewWindow,
-    context: State<'_, AppContext>,
-) -> AppResult<SharedState> {
-    settings_only(&window)?;
-    Ok(context.local.lock().await.shared())
-}
-#[tauri::command]
 pub async fn launcher_state(
     window: WebviewWindow,
     context: State<'_, AppContext>,
@@ -143,7 +135,6 @@ pub async fn favorite(
     changed(&app);
     Ok(())
 }
-#[tauri::command]
 pub async fn record(
     app: AppHandle,
     window: WebviewWindow,
@@ -155,7 +146,6 @@ pub async fn record(
     changed(&app);
     Ok(())
 }
-#[tauri::command]
 pub async fn plugin_get(
     window: WebviewWindow,
     context: State<'_, AppContext>,
@@ -166,7 +156,6 @@ pub async fn plugin_get(
     validate_storage_key(&key)?;
     Ok(context.local.lock().await.plugin_get(&id, &key))
 }
-#[tauri::command]
 pub async fn plugin_set(
     app: AppHandle,
     window: WebviewWindow,

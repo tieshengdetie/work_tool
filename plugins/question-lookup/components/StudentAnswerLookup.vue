@@ -142,7 +142,7 @@ onUnmounted(() => { queryRevision += 1 })
         <p v-if="manualError" class="manual-error" role="alert">{{ manualError }}</p>
         <button class="button secondary" :disabled="!manualText.trim()">载入图片</button>
       </form>
-      <nav v-if="result?.pages.length" class="page-tabs" aria-label="作答图片页码"><button v-for="(page, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
+      <nav v-if="result?.pages.length" class="page-tabs" aria-label="作答图片页码"><button v-for="(_, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
       <AnswerImageViewer :key="viewerRevision" :render-input="renderInput" :page="currentPage ?? emptyPage" :page-index="pageIndex" :page-count="result?.pages.length ?? 0" :boxes="result?.boxes ?? []" :answer-boxes="result?.answerBoxes ?? []" :page-numbers="result?.pages.map(page => page.index) ?? []" @change-page="pageIndex = $event" @go-to-page="number => { const index = result?.pages.findIndex(page => page.index === number) ?? -1; if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
     </section>
   </div>

@@ -23,6 +23,7 @@ worktool-storage-backup-*/
 .DS_Store
 .tools/
 src-tauri/target/
+/plugins/*/native/target/
 *.tmp
 .playwright-cli/
 src-tauri/gen/

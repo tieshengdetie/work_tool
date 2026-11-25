@@ -24,11 +24,8 @@ return {
   state: () => isTauri() ? call('app_state') : Promise.resolve({ ok: true, data: initialState }),
   launcherState: () => isTauri() ? call('launcher_state') : Promise.resolve({ ok: true, data: { connected: false, favorites: [], recent: [] } }),
   launchApplication: (id, text) => call('launch_application', { id, text }),
-  takeJsonInput: () => call('take_json_input'),
   chooseStorageDirectory: () => call('choose_storage_directory'),
-  shared: () => call('shared_state'),
   favorite: (id, value) => call('favorite', { id, value }),
-  record: id => call('record', { id }),
   pluginGet: (id, key) => call('plugin_get', { id, key }),
   pluginSet: (id, key, value) => call('plugin_set', { id, key, value }),
   questionEndpointSettings: environment => call('question_endpoint_settings', { environment }),
@@ -56,7 +53,6 @@ return {
   onNavigate: callback => subscribe<string>('app:navigate', callback),
   onChanged: callback => subscribe('app:changed', callback),
   onNotice: callback => subscribe<string>('app:notice', callback),
-  onLauncherShown: callback => subscribe('launcher:shown', callback),
-  onPluginActivated: callback => subscribe<string>('plugin:activated', callback)
+  onLauncherShown: callback => subscribe('launcher:shown', callback)
 }
 }

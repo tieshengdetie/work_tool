@@ -1,8 +1,5 @@
 export type DoubleTapKey = 'control' | 'shift' | 'alt' | 'meta'
 export interface LocalPreferences { shortcut: string; floating: boolean; position?: { x: number; y: number }; doubleTapKey?: DoubleTapKey | null }
-export interface PluginManifest { id: string; name: string; description: string; category: string; icon: string }
-export interface HistoryItem { id: number; pluginId: string; action: string; createdAt: string }
-export interface SharedState { favorites: string[]; history: HistoryItem[] }
 export interface LauncherState { connected: boolean; favorites: string[]; recent: string[] }
 export interface CalendarSchedule { id: string; date: string; title: string; time: string; endTime: string; notes: string }
 export type QuestionQueryTarget = 'processed' | 'judge' | 'both'
@@ -52,11 +49,8 @@ export interface DesktopAPI {
   state(): Promise<Result<AppState>>
   launcherState(): Promise<Result<LauncherState>>
   launchApplication(id: string, text?: string): Promise<Result<void>>
-  takeJsonInput(): Promise<Result<string | null>>
   chooseStorageDirectory(): Promise<Result<boolean>>
-  shared(): Promise<Result<SharedState>>
   favorite(id: string, value: boolean): Promise<Result<void>>
-  record(id: string): Promise<Result<void>>
   pluginGet(id: string, key: string): Promise<Result<unknown>>
   pluginSet(id: string, key: string, value: unknown): Promise<Result<void>>
   questionEndpointSettings(environment: QueryEnvironment): Promise<Result<QuestionEndpointSettings>>
@@ -85,5 +79,4 @@ export interface DesktopAPI {
   onChanged(callback: () => void): () => void
   onNotice(callback: (message: string) => void): () => void
   onLauncherShown(callback: () => void): () => void
-  onPluginActivated(callback: (id: string) => void): () => void
 }

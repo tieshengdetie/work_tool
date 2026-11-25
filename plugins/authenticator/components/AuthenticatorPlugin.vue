@@ -16,7 +16,7 @@ const uri = ref(''), password = ref(''), confirmation = ref(''), formError = ref
 const replaceExisting = ref(false), replaceConfirmation = ref('')
 const migration = ref<AuthenticatorMigrationProgress | null>(null)
 let toastTimer: ReturnType<typeof setTimeout>, copyTimer: ReturnType<typeof setTimeout>
-let stopChanged: (() => void) | undefined, stopActivated: (() => void) | undefined, disposed = false, retryAfter = 0, refreshAgain = false
+let stopChanged: (() => void) | undefined, disposed = false, retryAfter = 0, refreshAgain = false
 const filtered = computed(() => accounts.value.filter(a => `${a.issuer} ${a.account}`.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase()))
   .sort((a,b) => Number(b.pinned) - Number(a.pinned) || (a.issuer || a.account).localeCompare(b.issuer || b.account)))
 const titles = { add: '添加认证账号', edit: '编辑账号', delete: '删除认证账号', backup: '导出加密备份', restore: '从加密备份恢复' }
@@ -118,9 +118,8 @@ useActiveInterval(() => {
 onMounted(() => {
   void refresh()
   stopChanged = desktop.onAuthenticatorChanged(() => { void refresh() })
-  stopActivated = desktop.onPluginActivated(id => { if (id === 'authenticator') resume() })
 })
-onUnmounted(() => { disposed = true; clearTimeout(toastTimer); clearTimeout(copyTimer); stopChanged?.(); stopActivated?.(); form.secret = ''; uri.value = ''; password.value = ''; confirmation.value = '' })
+onUnmounted(() => { disposed = true; clearTimeout(toastTimer); clearTimeout(copyTimer); stopChanged?.(); form.secret = ''; uri.value = ''; password.value = ''; confirmation.value = '' })
 </script>
 
 <template>
