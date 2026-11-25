@@ -1,5 +1,6 @@
 use crate::{
     contract::{QueryEnvironment, StudentApiCredentials},
+    endpoints::QuestionEndpoints,
     models::AppResult,
     student_images::{error_details, response_excerpt},
 };
@@ -15,18 +16,13 @@ enum TaskEndpoint {
     StudyReport,
 }
 
-fn endpoint(environment: QueryEnvironment, method: TaskEndpoint) -> String {
-    let host = match environment {
-        QueryEnvironment::Test => "https://api.ebag-test.readboy.com",
-        QueryEnvironment::Production => "https://api.ebag.readboy.com",
-    };
-    let method = match method {
-        TaskEndpoint::BaseInfo => "getTaskBaseInfo",
-        TaskEndpoint::GradeDetail => "gradeOfDetail",
-        TaskEndpoint::Resources => "getResourceByTaskId",
-        TaskEndpoint::StudyReport => "taskStudyReport",
-    };
-    format!("{host}/ai-learning/api/v2/taskCenterNew/{method}")
+fn endpoint(addresses: &QuestionEndpoints, method: TaskEndpoint) -> &str {
+    match method {
+        TaskEndpoint::BaseInfo => &addresses.task_base_info,
+        TaskEndpoint::GradeDetail => &addresses.task_grade_detail,
+        TaskEndpoint::Resources => &addresses.task_resources,
+        TaskEndpoint::StudyReport => &addresses.task_study_report,
+    }
 }
 
 fn validate_id(value: &str, name: &str) -> AppResult<()> {
@@ -87,15 +83,13 @@ fn read_response(status: StatusCode, body: &str, token: &str) -> AppResult<Value
 async fn request(
     credentials: &StudentApiCredentials,
     environment: QueryEnvironment,
+    addresses: &QuestionEndpoints,
     method: TaskEndpoint,
     params: Vec<(&str, String)>,
 ) -> AppResult<Value> {
-    let endpoint = endpoint(environment, method);
+    let endpoint = endpoint(addresses, method);
     credentials.validate()?;
-    let origin = match environment {
-        QueryEnvironment::Test => "https://ebag-test.readboy.com",
-        QueryEnvironment::Production => "https://ebag.readboy.com",
-    };
+    let origin = &addresses.auth_origin;
     let detailed_error = |message: String| {
         format!(
             "请求环境：{}\n请求地址：{endpoint}\n查询参数：{}\n请求平台：{}\n{message}",
@@ -120,7 +114,7 @@ async fn request(
         .build()
         .map_err(|error| detailed_error(error_details(&error, &credentials.token)))?;
     let response = client
-        .get(&endpoint)
+        .get(endpoint)
         .query(&params)
         .header("accept", "application/json")
         .header("origin", origin)
@@ -155,12 +149,14 @@ async fn request(
 pub async fn task_base_info(
     credentials: &StudentApiCredentials,
     task_id: String,
-    environment: Option<QueryEnvironment>,
+    environment: QueryEnvironment,
+    addresses: &QuestionEndpoints,
 ) -> AppResult<Value> {
     validate_id(&task_id, "task_id")?;
     request(
         credentials,
-        environment.unwrap_or_default(),
+        environment,
+        addresses,
         TaskEndpoint::BaseInfo,
         vec![("task_id", task_id)],
     )
@@ -173,7 +169,8 @@ pub async fn task_grade_detail(
     class_id: String,
     class_type: u32,
     student_name: String,
-    environment: Option<QueryEnvironment>,
+    environment: QueryEnvironment,
+    addresses: &QuestionEndpoints,
 ) -> AppResult<Value> {
     validate_id(&task_id, "task_id")?;
     validate_id(&class_id, "class_id")?;
@@ -182,7 +179,8 @@ pub async fn task_grade_detail(
     }
     request(
         credentials,
-        environment.unwrap_or_default(),
+        environment,
+        addresses,
         TaskEndpoint::GradeDetail,
         vec![
             ("task_id", task_id),
@@ -201,13 +199,15 @@ pub async fn task_resources(
     credentials: &StudentApiCredentials,
     task_id: String,
     student_id: String,
-    environment: Option<QueryEnvironment>,
+    environment: QueryEnvironment,
+    addresses: &QuestionEndpoints,
 ) -> AppResult<Value> {
     validate_id(&task_id, "task_id")?;
     validate_id(&student_id, "student_id")?;
     request(
         credentials,
-        environment.unwrap_or_default(),
+        environment,
+        addresses,
         TaskEndpoint::Resources,
         vec![
             ("task_id", task_id),
@@ -240,12 +240,14 @@ pub async fn task_study_report(
     task_id: String,
     student_id: String,
     resource_id: String,
-    environment: Option<QueryEnvironment>,
+    environment: QueryEnvironment,
+    addresses: &QuestionEndpoints,
 ) -> AppResult<Value> {
     let params = report_params(task_id, student_id, resource_id)?;
     request(
         credentials,
-        environment.unwrap_or_default(),
+        environment,
+        addresses,
         TaskEndpoint::StudyReport,
         params,
     )
@@ -259,11 +261,17 @@ mod tests {
     #[test]
     fn task_endpoints_follow_environment() {
         assert_eq!(
-            endpoint(QueryEnvironment::Test, TaskEndpoint::BaseInfo),
+            endpoint(
+                &QuestionEndpoints::defaults(QueryEnvironment::Test),
+                TaskEndpoint::BaseInfo
+            ),
             "https://api.ebag-test.readboy.com/ai-learning/api/v2/taskCenterNew/getTaskBaseInfo"
         );
         assert_eq!(
-            endpoint(QueryEnvironment::Production, TaskEndpoint::GradeDetail),
+            endpoint(
+                &QuestionEndpoints::defaults(QueryEnvironment::Production),
+                TaskEndpoint::GradeDetail
+            ),
             "https://api.ebag.readboy.com/ai-learning/api/v2/taskCenterNew/gradeOfDetail"
         );
         assert!(validate_id("4145898830494307", "task_id").is_ok());
@@ -272,9 +280,12 @@ mod tests {
 
     #[test]
     fn student_report_uses_selected_student_and_resource_without_rewriting_auth_identity() {
-        assert_eq!(endpoint(QueryEnvironment::Test, TaskEndpoint::Resources), "https://api.ebag-test.readboy.com/ai-learning/api/v2/taskCenterNew/getResourceByTaskId");
+        assert_eq!(endpoint(&QuestionEndpoints::defaults(QueryEnvironment::Test), TaskEndpoint::Resources), "https://api.ebag-test.readboy.com/ai-learning/api/v2/taskCenterNew/getResourceByTaskId");
         assert_eq!(
-            endpoint(QueryEnvironment::Production, TaskEndpoint::StudyReport),
+            endpoint(
+                &QuestionEndpoints::defaults(QueryEnvironment::Production),
+                TaskEndpoint::StudyReport
+            ),
             "https://api.ebag.readboy.com/ai-learning/api/v2/taskCenterNew/taskStudyReport"
         );
         let params = report_params(

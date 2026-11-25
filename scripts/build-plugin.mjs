@@ -1,5 +1,5 @@
 import { createHash, sign } from 'node:crypto'
-import { mkdir, readFile, writeFile, readdir } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { resolve, dirname, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -67,4 +67,17 @@ for (const source of sources) {
   console.log(destination)
 }
 
-if (official) await writeFile(resolve(output || '.worktool-packages/official', 'index.txt'), officialFiles.sort().join('\n') + '\n')
+if (official) {
+  const directory = resolve(output || '.worktool-packages/official')
+  const index = resolve(directory, 'index.txt')
+  const previous = await readFile(index, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return ''
+    throw error
+  })
+  await writeFile(index, officialFiles.sort().join('\n') + '\n')
+  for (const name of previous.split(/\r?\n/)) {
+    if (/^[a-zA-Z0-9][\w.+-]*\.wtplugin$/.test(name) && !officialFiles.includes(name)) {
+      await rm(resolve(directory, name), { force: true })
+    }
+  }
+}

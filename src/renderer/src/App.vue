@@ -1,13 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { ArrowLeft, Blocks, Command, Database, HardDrive, Keyboard, ListTree, Search, Settings2, Upload } from '@lucide/vue'
+import { ArrowLeft, Blocks, Command, HardDrive, Keyboard, ListTree, Search, Settings2, Upload } from '@lucide/vue'
+import type { LocalPreferences, QueryEnvironment } from '../../shared/types'
 import { desktop, initialState, unwrap } from './api'
 import { packages, reason, type Listing } from './extensions'
-import DatabaseForm from './components/DatabaseForm.vue'
+import QuestionEndpointSettings from '../../../plugins/question-lookup/components/QuestionEndpointSettings.vue'
 
 const params = new URLSearchParams(location.search)
 const page = ref(params.get('page') === 'settings' ? 'settings' : 'catalog')
 const settingsTab = ref('general')
+const endpointEnvironment = ref<QueryEnvironment>('test')
+const endpointSaving = ref(false)
 const state = ref(structuredClone(initialState))
 const list = ref<Listing[]>([])
 const selected = ref(params.get('plugin') ?? '')
@@ -17,7 +20,7 @@ const installed = computed(() => list.value.filter(item => item.installed))
 const search = ref(''), category = ref(''), toast = ref(''), failure = ref(''), busy = ref(false), loading = ref(true)
 const categories = computed(() => [...new Set(list.value.map(item => item.manifest.category))])
 const filtered = computed(() => list.value.filter(({ manifest: item }) => (!category.value || category.value === item.category) && `${item.name} ${item.description} ${item.features.flatMap(feature => [feature.name, ...feature.aliases]).join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())))
-const localForm = reactive({ shortcut: initialState.preferences.shortcut, floating: true })
+const localForm = reactive<LocalPreferences>({ ...initialState.preferences, doubleTapKey: null })
 const shortcutInput = ref<HTMLInputElement>()
 const shortcutRecording = ref(false)
 const stops: (() => void)[] = []
@@ -96,7 +99,7 @@ const matchedInstalled = computed(() => installed.value.find(item => item.manife
 const permissionNames: Record<string, string> = {
   storage: '插件存储', 'clipboard.read': '读取文本剪贴板', 'clipboard.write': '写入文本剪贴板',
   'native.authenticator': '加密保险库、凭据库和文件选择', 'files.readText': '选择并读取文本文件', worker: '平台工作进程',
-  'native.question': '题目接口与分环境数据源', 'database.read': '只读数据库', 'images.remote': '加载外部图片',
+  'native.question': '题目接口与分环境地址', 'images.remote': '加载外部图片',
 }
 function install(item: Listing) {
   void run(async () => {
@@ -116,7 +119,11 @@ function clear(item: Listing) {
 }
 function confirmAction() { const submit = confirmation.value?.submit; confirmation.value = undefined; submit?.() }
 function saveLocal() { void run(async () => unwrap(await desktop.savePreferences({ ...localForm })), '设置已保存') }
-function reconnect() { void run(async () => notify(unwrap(await desktop.reconnect()))) }
+function chooseStorageDirectory() {
+  void run(async () => {
+    if (unwrap(await desktop.chooseStorageDirectory())) notify('本机存储目录已更新')
+  })
+}
 function key(event: KeyboardEvent) {
   if (event.isComposing || event.defaultPrevented) return
   if (event.key === 'Escape') { if (confirmation.value) confirmation.value = undefined; else if (detail.value) navigate('catalog'); else void desktop.hide() }
@@ -198,24 +205,46 @@ onUnmounted(() => {
     <div v-else class="manager-split">
       <aside class="manager-side settings-side"><h2>宿主设置</h2>
         <button :class="{ selected: settingsTab === 'general' }" @click="settingsTab = 'general'"><Keyboard :size="17" />桌面与快捷键</button>
-        <button :class="{ selected: settingsTab === 'database' }" @click="settingsTab = 'database'"><Database :size="17" />默认数据库</button>
-        <button :class="{ selected: settingsTab === 'storage' }" @click="settingsTab = 'storage'"><HardDrive :size="17" />存储状态</button>
-        <h2>插件数据源</h2><button v-for="item in installed.filter(item => item.manifest.externalDatabase)" :key="item.manifest.id" :class="{ selected: settingsTab === item.manifest.id }" @click="settingsTab = item.manifest.id">{{ item.manifest.name }}</button>
+        <button :class="{ selected: settingsTab === 'storage' }" @click="settingsTab = 'storage'"><HardDrive :size="17" />本机存储</button>
+        <template v-if="installed.some(item => item.manifest.id === 'question-lookup')">
+          <h2>插件设置</h2><button :class="{ selected: settingsTab === 'question-lookup' }" @click="settingsTab = 'question-lookup'">题目数据查询</button>
+        </template>
       </aside>
       <section class="manager-content">
         <template v-if="settingsTab === 'general'">
           <header class="manager-heading"><h1>桌面与快捷键</h1></header>
           <form class="settings-lines" @submit.prevent="saveLocal">
             <label class="settings-line"><span><strong>全局唤起快捷键</strong><small>{{ shortcutRecording ? '请按下新的组合键' : '点击输入框后录入组合键' }}</small></span><input ref="shortcutInput" :value="formatShortcut(localForm.shortcut)" aria-label="全局唤起快捷键" readonly @focus="setShortcutRecording(true)" @blur="setShortcutRecording(false)" @keydown="captureShortcut" /></label>
+            <label v-if="state.platform === 'darwin' || state.platform === 'win32'" class="settings-line">
+              <span><strong>双击按键唤起</strong><small>{{ state.platform === 'darwin' ? '连续轻按并松开同一个修饰键两次。首次使用需开启输入监控。' : '连续轻按并松开同一个修饰键两次。' }}</small></span>
+              <select v-model="localForm.doubleTapKey" aria-label="双击按键唤起">
+                <option :value="null">关闭</option>
+                <option value="control">Ctrl</option><option value="shift">Shift</option>
+                <option value="alt">{{ state.platform === 'darwin' ? 'Option' : 'Alt' }}</option>
+                <option value="meta">{{ state.platform === 'darwin' ? 'Command' : 'Windows' }}</option>
+              </select>
+            </label>
             <label class="settings-line"><span><strong>桌面悬浮按钮</strong><small>拖动后自动吸边并记住位置</small></span><input v-model="localForm.floating" type="checkbox" /></label>
             <div class="form-actions"><button class="button secondary" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button><button class="button primary" :disabled="busy" type="submit">保存设置</button></div>
           </form>
         </template>
-        <template v-else-if="settingsTab === 'storage'"><header class="manager-heading"><h1>存储状态</h1></header><div class="settings-line"><span><strong>{{ state.database ? 'MySQL 存储' : '本机存储' }}</strong><small>{{ state.database ? state.status.message : '收藏、历史和插件数据保存在本机' }}</small></span><button v-if="state.database && !state.status.connected" class="button secondary" :disabled="busy" @click="reconnect">重新连接</button><span v-else class="wt-label">可用</span></div></template>
+        <template v-else-if="settingsTab === 'storage'">
+          <header class="manager-heading"><h1>本机存储</h1></header>
+          <div class="settings-line storage-directory">
+            <span><strong>当前目录</strong><small>{{ state.storageDirectory }}</small></span>
+            <button class="button secondary" :disabled="busy || !state.storageDirectory" @click="chooseStorageDirectory">选择目录…</button>
+          </div>
+          <p class="quiet">收藏、历史、日程和插件设置随目录迁移。验证器使用独立的本机加密保险库。</p>
+          <p v-if="state.legacyDatabase" class="quiet">旧版仅存于 MySQL 的数据仍在原库。本机存储使用已有的本机记录。</p>
+        </template>
         <template v-else>
-          <header class="manager-heading"><h1>{{ settingsTab === 'database' ? '默认数据库' : installed.find(item => item.manifest.id === settingsTab)?.manifest.name }}</h1></header>
-          <DatabaseForm :key="settingsTab" :scope="settingsTab === 'database' ? 'app' : `plugin:${settingsTab}`" :profile="settingsTab === 'database' ? state.database : state.pluginDatabases[settingsTab] ?? null" :configured="state.storedConnections.includes(settingsTab === 'database' ? 'app' : `plugin:${settingsTab}`)" @saved="refresh" />
-          <DatabaseForm v-if="settingsTab === 'question-lookup'" scope="plugin:question-lookup:production" :profile="state.pluginDatabases['question-lookup:production'] ?? null" :configured="state.storedConnections.includes('plugin:question-lookup:production')" @saved="refresh" />
+          <header class="manager-heading"><h1>题目数据查询</h1></header>
+          <div class="settings-line"><label for="endpoint-environment">配置环境</label>
+            <select id="endpoint-environment" v-model="endpointEnvironment" :disabled="endpointSaving">
+              <option value="test">测试环境</option><option value="production">正式环境</option>
+            </select>
+          </div>
+          <QuestionEndpointSettings :environment="endpointEnvironment" :api="desktop" @busy="endpointSaving = $event" />
         </template>
       </section>
     </div>

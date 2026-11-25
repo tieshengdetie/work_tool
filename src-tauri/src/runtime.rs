@@ -16,6 +16,7 @@ use tauri::{
     AppHandle, Manager, State, UriSchemeContext, WebviewWindow,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tokio::sync::oneshot;
 
 struct Instance {
     package: Arc<Package>,
@@ -26,6 +27,7 @@ struct Instance {
     pinned: bool,
     dirty: bool,
     from_input: bool,
+    shell_ready: Option<oneshot::Sender<()>>,
 }
 #[derive(Default)]
 pub struct Runtimes {
@@ -123,6 +125,7 @@ pub async fn launch(
         .collect();
     let label = format!("plugin-{token}");
     let title = format!("{} · WorkTool", package.manifest.name);
+    let (shell_ready, shell_rendered) = oneshot::channel();
     runtimes.instances.lock().unwrap().insert(
         label.clone(),
         Instance {
@@ -134,6 +137,7 @@ pub async fn launch(
             detached,
             pinned: false,
             dirty: false,
+            shell_ready: Some(shell_ready),
         },
     );
     let result = (|| {
@@ -148,9 +152,7 @@ pub async fn launch(
             .set_title(&title)
             .and_then(|_| window.set_decorations(detached))
             .and_then(|_| window.set_skip_taskbar(!detached))
-            .and_then(|_| window.center())
-            .and_then(|_| window.show())
-            .and_then(|_| window.set_focus());
+            .and_then(|_| window.center());
         if let Err(error) = setup {
             let _ = window.destroy();
             return Err(error.to_string());
@@ -164,6 +166,21 @@ pub async fn launch(
             return Err(error);
         }
     };
+    let show = async {
+        tokio::time::timeout(std::time::Duration::from_secs(8), shell_rendered)
+            .await
+            .map_err(|_| "插件窗口加载超时，请重试")?
+            .map_err(|_| "插件窗口已关闭")?;
+        window
+            .show()
+            .and_then(|_| window.set_focus())
+            .map_err(|e| e.to_string())
+    };
+    if let Err(error) = show.await {
+        runtimes.instances.lock().unwrap().remove(&label);
+        let _ = window.destroy();
+        return Err(error);
+    }
     if commands::record(app.clone(), window, app.state(), key)
         .await
         .is_err()
@@ -280,6 +297,16 @@ pub async fn runtime_window(
     action: String,
 ) -> AppResult<()> {
     let runtimes = app.state::<Runtimes>();
+    if action == "shell-ready" {
+        let mut instances = runtimes.instances.lock().unwrap();
+        let state = instances
+            .get_mut(window.label())
+            .ok_or("插件工作区已关闭")?;
+        if let Some(ready) = state.shell_ready.take() {
+            let _ = ready.send(());
+        }
+        return Ok(());
+    }
     let (dirty, pinned, detached) = {
         let instances = runtimes.instances.lock().unwrap();
         let state = instances.get(window.label()).ok_or("插件工作区已关闭")?;
@@ -304,6 +331,19 @@ pub async fn runtime_window(
         "close" => window.close().map_err(|e| e.to_string()),
         "destroy-confirmed" => window.destroy().map_err(|e| e.to_string()),
         "destroy-clean" if !dirty => window.destroy().map_err(|e| e.to_string()),
+        "toggle-maximize" if !detached => {
+            configure_detach(&window, &runtimes)?;
+            window.maximize().map_err(|e| e.to_string())
+        }
+        "toggle-maximize" => {
+            let maximized = window.is_maximized().map_err(|e| e.to_string())?;
+            if maximized {
+                window.unmaximize()
+            } else {
+                window.maximize()
+            }
+            .map_err(|e| e.to_string())
+        }
         "minimize" => window.minimize().map_err(|e| e.to_string()),
         _ => Err("工作区当前不支持此操作".into()),
     }
@@ -427,15 +467,7 @@ pub async fn runtime_request(
             }
             let _guard = context.mutation.lock().await;
             let mut local = context.local.lock().await;
-            let success = if local.has_connection("app") {
-                drop(local);
-                context
-                    .databases
-                    .lock()
-                    .await
-                    .compare_and_set(&id, &key, expected, value)
-                    .await?
-            } else if local.plugin_get(&id, &key) == expected {
+            let success = if local.plugin_get(&id, &key) == expected {
                 local.plugin_set(&id, &key, value)?;
                 true
             } else {
@@ -499,47 +531,6 @@ pub async fn runtime_request(
                     .write_text(text)
                     .map_err(|_| "无法写入剪贴板".into()),
             )
-        }
-        "database.query" => {
-            require(&package, "database.read")?;
-            encode(commands::plugin_query(window, context, id, arg(&args, "sql")?).await)
-        }
-        "database.connection" | "database.test" | "database.save" | "database.remove" => {
-            if !package.manifest.external_database {
-                return Err("插件未获授权：数据库配置".into());
-            }
-            if operation == "database.connection" {
-                return commands::plugin_connection(
-                    window,
-                    context,
-                    id,
-                    arg(&args, "environment")?,
-                )
-                .await;
-            }
-            let scope: String = arg(&args, "scope")?;
-            if scope != format!("plugin:{id}")
-                && !(package.manifest.permissions.contains("native.question")
-                    && scope == crate::models::QueryEnvironment::Production.database_scope())
-            {
-                return Err("插件只能配置自己的数据源".into());
-            }
-            match operation.as_str() {
-                "database.test" => encode(
-                    commands::test_database(window, context, scope, arg(&args, "input")?).await,
-                ),
-                "database.save" => encode(
-                    commands::save_database(
-                        app.clone(),
-                        window,
-                        context,
-                        scope,
-                        arg(&args, "input")?,
-                    )
-                    .await,
-                ),
-                _ => encode(commands::remove_database(app.clone(), window, context, scope).await),
-            }
         }
         "worker.call" => {
             require(&package, "worker")?;

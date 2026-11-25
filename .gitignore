@@ -13,6 +13,8 @@ output/
 *.pem
 *.key
 worktool-config.json
+storage-directory.json
+worktool-storage-backup-*/
 *.sqlite
 *.sqlite3
 *.db

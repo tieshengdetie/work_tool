@@ -1,5 +1,6 @@
 use crate::{
     contract::{QueryEnvironment, StudentApiCredentials},
+    endpoints::QuestionEndpoints,
     models::AppResult,
 };
 use reqwest::{header::HeaderValue, redirect::Policy, Client, StatusCode};
@@ -7,21 +8,6 @@ use reqwest::{header::HeaderValue, redirect::Policy, Client, StatusCode};
 use serde_json::json;
 use serde_json::Value;
 use std::{error::Error, time::Duration};
-
-fn endpoint(environment: QueryEnvironment) -> (&'static str, &'static str, &'static str) {
-    match environment {
-        QueryEnvironment::Test => (
-            "https://api.ebag-test.readboy.com/homework-refactor/v1/correct/student-src-url",
-            "https://ebag-test.readboy.com",
-            "https://ebag-test.readboy.com/",
-        ),
-        QueryEnvironment::Production => (
-            "https://api.ebag.readboy.com/smart-homework-machine/v1/correct/student-src-url",
-            "https://ebag.readboy.com",
-            "https://ebag.readboy.com/",
-        ),
-    }
-}
 
 fn validate_id(value: &str, name: &str) -> AppResult<()> {
     if value.is_empty() || value.len() > 20 || !value.bytes().all(|c| c.is_ascii_digit()) {
@@ -190,12 +176,13 @@ pub async fn student_image_query(
     credentials: &StudentApiCredentials,
     scan_req_id: String,
     homework_id: String,
-    environment: Option<QueryEnvironment>,
+    environment: QueryEnvironment,
+    addresses: &QuestionEndpoints,
 ) -> AppResult<Value> {
     validate_id(&scan_req_id, "scan_req_id")?;
     validate_id(&homework_id, "homework_id")?;
-    let environment = environment.unwrap_or_default();
-    let (endpoint, origin, referer) = endpoint(environment);
+    let endpoint = &addresses.student_image;
+    let origin = &addresses.auth_origin;
     credentials.validate()?;
     let detailed_error = |message: String| {
         format!(
@@ -226,7 +213,7 @@ pub async fn student_image_query(
         ])
         .header("accept", "application/json")
         .header("origin", origin)
-        .header("referer", referer)
+        .header("referer", format!("{origin}/"))
         .header("platform", &credentials.platform)
         .header("token", token)
         .header("user_id", &credentials.user_id)
@@ -355,20 +342,21 @@ mod tests {
     }
     #[test]
     fn production_uses_smart_homework_machine_and_test_keeps_homework_refactor() {
-        let test = endpoint(QueryEnvironment::Test);
-        let production = endpoint(QueryEnvironment::Production);
+        let test = QuestionEndpoints::defaults(QueryEnvironment::Test);
+        let production = QuestionEndpoints::defaults(QueryEnvironment::Production);
         assert_eq!(
-            production.0,
+            production.student_image,
             "https://api.ebag.readboy.com/smart-homework-machine/v1/correct/student-src-url"
         );
-        assert_eq!(production.1, "https://ebag.readboy.com");
-        assert_eq!(production.2, "https://ebag.readboy.com/");
+        assert_eq!(production.auth_origin, "https://ebag.readboy.com");
         assert_eq!(
-            test.0,
+            test.student_image,
             "https://api.ebag-test.readboy.com/homework-refactor/v1/correct/student-src-url"
         );
-        assert_eq!(test.1.replace("-test", ""), production.1);
-        assert_eq!(test.2.replace("-test", ""), production.2);
+        assert_eq!(
+            test.auth_origin.replace("-test", ""),
+            production.auth_origin
+        );
     }
     #[test]
     fn handles_business_errors_and_preserves_large_ids() {

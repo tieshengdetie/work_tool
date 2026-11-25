@@ -2,7 +2,7 @@
 import { clipboard, unwrap as unwrapClipboard } from '../../sdk/index'
 import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, ArrowLeft, Braces, Check, Clipboard, Copy, ExternalLink, Image as ImageIcon, LoaderCircle, Search, Settings2, X } from '@lucide/vue'
-import type { QuestionLookup as Lookup, QuestionQueryMethod, QuestionQueryTarget } from '../../../src/shared/types'
+import type { QuestionLookup as Lookup, QuestionQueryTarget } from '../../../src/shared/types'
 import { desktop, unwrap } from '../../sdk/desktop'
 import { pageActive } from '../../sdk/page-activity'
 import JsonTree from '../../sdk/components/JsonTree.vue'
@@ -10,7 +10,7 @@ import JsonWorkbench from '../../sdk/components/JsonWorkbench.vue'
 import StudentAnswerLookup from './StudentAnswerLookup.vue'
 import TaskDataLookup from './TaskDataLookup.vue'
 import QueryEnvironmentSwitch from './QueryEnvironmentSwitch.vue'
-import QuestionDatabaseSettings from './QuestionDatabaseSettings.vue'
+import QuestionEndpointSettings from './QuestionEndpointSettings.vue'
 import MachineJudgeRequest from './MachineJudgeRequest.vue'
 import { rowId, rowRequest } from '../machine-judge'
 import type { RejudgePreview } from '../machine-judge'
@@ -20,7 +20,7 @@ const props = defineProps<{ detached?: boolean; feature?: string }>()
 const emit = defineEmits<{ back: []; settings: [] }>()
 const pluginActive = ref(true)
 const active = computed(() => pluginActive.value && pageActive.value)
-const activeTab = ref<'database' | 'images' | 'tasks'>(props.feature === 'answers' ? 'images' : props.feature === 'tasks' ? 'tasks' : 'database')
+const activeTab = ref<'questions' | 'images' | 'tasks'>(props.feature === 'answers' ? 'images' : props.feature === 'tasks' ? 'tasks' : 'questions')
 const rejudgePreview = ref<RejudgePreview | null>(null)
 let previewKey = 0
 function renderRejudge(payload: Omit<RejudgePreview, 'key'>): void {
@@ -38,14 +38,13 @@ function openRejudge(row?: Record<string, unknown>): void {
 }
 const imagesVisited = ref(activeTab.value === 'images')
 const tasksVisited = ref(activeTab.value === 'tasks')
-const connectionSettingsOpen = ref(false)
-const databaseConfigurationBusy = ref(false)
+const endpointSettingsOpen = ref(false)
+const endpointConfigurationBusy = ref(false)
 const apiConfigurationBusy = ref(false)
 const taskConfigurationBusy = ref(false)
-const configurationBusy = computed(() => databaseConfigurationBusy.value || apiConfigurationBusy.value || taskConfigurationBusy.value)
+const configurationBusy = computed(() => endpointConfigurationBusy.value || apiConfigurationBusy.value || taskConfigurationBusy.value)
 const questionId = ref('')
 const scanReqId = ref('')
-const queryMethod = ref<QuestionQueryMethod>('api')
 const lookup = ref<Lookup | null>(null)
 const busy = ref<QuestionQueryTarget | ''>('')
 const error = ref('')
@@ -132,12 +131,12 @@ async function query(target: QuestionQueryTarget): Promise<boolean> {
   const revision = ++queryRevision
   busy.value = target
   try {
-    const result = unwrap(await desktop.questionQuery(question, scan || undefined, target, queryEnvironment.value, queryMethod.value))
+    const result = unwrap(await desktop.questionQuery(question, scan || undefined, target, queryEnvironment.value))
     if (revision !== queryRevision) return false
     mergeLookup(target, result)
     return true
   } catch (reason) {
-    if (revision === queryRevision) error.value = reason instanceof Error ? reason.message : '查询失败，请检查插件数据源设置'
+    if (revision === queryRevision) error.value = reason instanceof Error ? reason.message : '查询失败，请检查接口地址设置'
     return false
   } finally { if (revision === queryRevision) busy.value = '' }
 }
@@ -150,8 +149,8 @@ async function queryFromImage(question: string, scan: string): Promise<void> {
   showJudge.value = false
   expanded.value = {}
   hoverPreview.value = null
-  activeTab.value = 'database'
-  void nextTick().then(() => document.getElementById('database-query-panel')?.scrollIntoView({ block: 'start' }))
+  activeTab.value = 'questions'
+  void nextTick().then(() => document.getElementById('question-query-panel')?.scrollIntoView({ block: 'start' }))
   await query(scan ? 'both' : 'processed')
 }
 function display(value: unknown): string {
@@ -259,7 +258,7 @@ function closeEditor(): void { editorOpen.value = false }
 function handleEditorKey(event: KeyboardEvent): void {
   if (event.key === 'Escape' && editorOpen.value) closeEditor()
 }
-function openSettings(): void { connectionSettingsOpen.value = !connectionSettingsOpen.value }
+function openSettings(): void { endpointSettingsOpen.value = !endpointSettingsOpen.value }
 let listenersAttached = false
 function activate(): void {
   pluginActive.value = true
@@ -298,31 +297,30 @@ onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
 
 <template>
   <section class="plugin-page question-page">
-    <div class="plugin-toolbar"><button v-if="!props.detached" class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><span v-else>独立应用窗口</span><button class="text-button" :disabled="configurationBusy" @click="openSettings"><Settings2 :size="14" />连接设置</button><button v-if="!props.detached" class="text-button" @click="emit('back')"><ExternalLink :size="14" />关闭</button></div>
-    <header class="page-heading"><div><h1>题目数据查询</h1><p>查询题目数据、学生作答图片、批改结果与任务学生列表。</p></div><button v-if="activeTab === 'database'" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button></header>
+    <div class="plugin-toolbar"><button v-if="!props.detached" class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><span v-else>独立应用窗口</span><button class="text-button" :disabled="configurationBusy" @click="openSettings"><Settings2 :size="14" />接口地址设置</button><button v-if="!props.detached" class="text-button" @click="emit('back')"><ExternalLink :size="14" />关闭</button></div>
+    <header class="page-heading"><div><h1>题目数据查询</h1><p>查询题目数据、学生作答图片、批改结果与任务学生列表。</p></div><button v-if="activeTab === 'questions'" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button></header>
     <QueryEnvironmentSwitch :disabled="configurationBusy" />
-    <QuestionDatabaseSettings v-if="connectionSettingsOpen" @busy="databaseConfigurationBusy = $event" />
+    <QuestionEndpointSettings v-if="endpointSettingsOpen" :environment="queryEnvironment" :api="desktop" @busy="endpointConfigurationBusy = $event" />
     <nav class="lookup-tabs settings-nav" role="tablist" aria-label="查询类型">
       <button id="student-images-tab" role="tab" :aria-selected="activeTab === 'images'" aria-controls="student-images-panel" :class="{ active: activeTab === 'images' }" @click="activeTab = 'images'; imagesVisited = true">学生作答图查询</button>
-      <button id="database-query-tab" role="tab" :aria-selected="activeTab === 'database'" aria-controls="database-query-panel" :class="{ active: activeTab === 'database' }" @click="activeTab = 'database'">题目数据查询</button>
+      <button id="question-query-tab" role="tab" :aria-selected="activeTab === 'questions'" aria-controls="question-query-panel" :class="{ active: activeTab === 'questions' }" @click="activeTab = 'questions'">题目数据查询</button>
       <button id="task-query-tab" role="tab" :aria-selected="activeTab === 'tasks'" aria-controls="task-query-panel" :class="{ active: activeTab === 'tasks' }" @click="activeTab = 'tasks'; tasksVisited = true">任务数据查询</button>
     </nav>
-    <div v-show="activeTab === 'database'" id="database-query-panel" role="tabpanel" aria-labelledby="database-query-tab">
+    <div v-show="activeTab === 'questions'" id="question-query-panel" role="tabpanel" aria-labelledby="question-query-tab">
     <div class="plugin-notice"><Search :size="16" /><p>支持 question_id=…、scan_req_id=… 这样的 JSON、日志或链接文本。只有 question_id 时只查询 processed_data。</p></div>
     <section class="settings-card lookup-input-card">
       <div class="section-title"><div><h2>查询条件</h2><p>也可以手动填写编号。</p></div><span class="pill">只读查询</span></div>
       <div class="form-grid"><label class="field"><span>question_id <b>*</b></span><input v-model="questionId" inputmode="numeric" placeholder="例如 409185873957146" @keyup.enter="query('processed')" /></label><label class="field"><span>scan_req_id</span><input v-model="scanReqId" inputmode="numeric" placeholder="可选，例如 411517018933147" @keyup.enter="query('judge')" /></label></div>
-      <div class="query-method"><span>查询方式</span><label><input v-model="queryMethod" type="radio" value="api" />接口查询（默认）</label><label><input v-model="queryMethod" type="radio" value="database" />数据库查询</label></div>
       <div class="form-actions"><button class="button primary" :disabled="!!busy || !questionId" @click="query('processed')"><LoaderCircle v-if="busy === 'processed'" :size="15" class="spin" /><Search v-else :size="15" />查询处理数据</button><button class="button primary" :disabled="!!busy || !questionId || !scanReqId" @click="query('judge')"><LoaderCircle v-if="busy === 'judge'" :size="15" class="spin" /><Search v-else :size="15" />查询判题结果</button><button class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />重新读取剪贴板</button></div>
     </section>
     <div v-if="error" class="inline-message error" role="alert"><AlertCircle :size="16" />{{ error }}</div>
     <div v-if="notice" class="inline-message" role="status"><Clipboard :size="16" />{{ notice }}</div>
-    <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />重批接口设置</button><span>默认请求本地 8993 端口；可设置自定义 host，点击记录旁的「重新批改」查看响应</span></div>
+    <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />手动重批</button><span>也可点击记录旁的「重新批改」，请求当前环境的重批接口。</span></div>
     <template v-if="lookup">
       <div class="lookup-summary"><span>{{ environmentLabel(queryEnvironment) }}</span><span>question_id：{{ lookup.questionId }}</span><span v-if="lookup.scanReqId">scan_req_id：{{ lookup.scanReqId }}</span><span v-else>未查询 judge_req_resps</span></div>
       <section v-if="showProcessed" class="settings-card result-card"><div class="section-title"><div><h2>processed_data</h2><p>{{ lookup.processed.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.processed.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th class="row-judge-action">操作</th><th v-for="key in columns(lookup.processed)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.processed" :key="`processed-${rowIndex}`"><td class="row-judge-action"><button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button><span v-else class="row-no-request">无 RequestJson</span></td><td v-for="key in columns(lookup.processed)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('processed', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('processed', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key], key) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 processed_data 记录。</div></section>
       <section v-if="showJudge && lookup.scanReqId" class="settings-card result-card"><div class="section-title"><div><h2>judge_req_resps</h2><p>{{ lookup.judge.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.judge.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th class="row-judge-action">操作</th><th v-for="key in columns(lookup.judge)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.judge" :key="`judge-${rowIndex}`"><td class="row-judge-action"><button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button><span v-else class="row-no-request">无 RequestJson</span></td><td v-for="key in columns(lookup.judge)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('judge', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('judge', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key], key) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 judge_req_resps 记录。</div></section>
-      <div v-if="!hasAny" class="result-empty standalone">没有找到匹配记录，请检查编号或数据源。</div>
+      <div v-if="!hasAny" class="result-empty standalone">没有找到匹配记录，请检查编号和查询环境。</div>
     </template>
     <MachineJudgeRequest v-if="rejudgeRequest" id="machine-judge-request" :key="rejudgeRequest.key" :request="rejudgeRequest.request" :question-id="rejudgeRequest.question" :scan-req-id="rejudgeRequest.scan" @close="rejudgeRequest = null" @render="renderRejudge" />
     </div>
@@ -344,9 +342,6 @@ onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
 .question-page { width: 100%; max-width: none; }
 .question-page .settings-card, .question-page .plugin-notice { max-width: none; }
 .lookup-input-card { padding-bottom: 20px; }
-.query-method { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-top: 16px; color: #6d7180; font-size: 13px; }
-.query-method label { display: inline-flex; align-items: center; gap: 6px; color: #4c5362; }
-.query-method input { accent-color: #4758c8; }
 .lookup-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 5px 0 12px; color: #6d7180; font-size: 13px; }
 .result-card { overflow: hidden; }
 .lookup-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #e5e6eb; border-radius: 6px; background: #fafafd; }

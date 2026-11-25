@@ -8,12 +8,12 @@ async function start(): Promise<void> {
     document.body.classList.toggle(`${name}-body`, view === name)
     document.documentElement.classList.toggle(`${name}-root`, view === name)
   }
-  const stopActivity = await installPageActivity()
+  const activity = installPageActivity()
   const { default: Root } = view === 'floating' ? await import('./components/FloatingButton.vue')
     : view === 'launcher' ? await import('./components/Launcher.vue')
     : view === 'plugin' ? await import('./components/RuntimeWorkspace.vue') : await import('./App.vue')
   const app = createApp(Root)
-  app.onUnmount(() => { stopActivity() })
+  app.onUnmount(() => { void activity.then(stop => stop()) })
   app.mount('#app')
 }
 void start()

@@ -1,6 +1,5 @@
 use crate::models::{
-    AppResult, DatabaseInput, HistoryItem, LocalPreferences, QueryEnvironment, SharedState,
-    StudentApiCredentials,
+    AppResult, HistoryItem, LocalPreferences, QueryEnvironment, SharedState, StudentApiCredentials,
 };
 use aes_gcm::{
     aead::{Aead, KeyInit},
@@ -11,7 +10,16 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, io::Write, path::PathBuf, sync::OnceLock};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
+
+const DATA_FILE: &str = "worktool-config.json";
+const DIRECTORY_FILE: &str = "storage-directory.json";
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,21 +43,34 @@ struct DiskData {
 }
 pub struct LocalStore {
     path: PathBuf,
+    default_directory: PathBuf,
     data: DiskData,
     key_account: String,
     key_cache: OnceLock<Vec<u8>>,
 }
 impl LocalStore {
-    pub fn open(directory: PathBuf) -> AppResult<Self> {
-        fs::create_dir_all(&directory).map_err(|_| "无法创建本机配置目录")?;
-        let path = directory.join("worktool-config.json");
+    pub fn open(default_directory: PathBuf) -> AppResult<Self> {
+        fs::create_dir_all(&default_directory).map_err(|_| "无法创建本机配置目录")?;
+        let configured = match fs::read(default_directory.join(DIRECTORY_FILE)) {
+            Ok(bytes) => Some(
+                serde_json::from_slice::<PathBuf>(&bytes).map_err(|_| "本机存储目录设置无效")?,
+            ),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Err("无法读取本机存储目录设置".into()),
+        };
+        let path = configured
+            .as_ref()
+            .unwrap_or(&default_directory)
+            .join(DATA_FILE);
         let data = match fs::read(&path) {
             Ok(bytes) => serde_json::from_slice::<DiskData>(&bytes)
                 .map_err(|_| "本机配置文件格式不正确，请检查用户数据目录")?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => DiskData {
-                version: 1,
-                ..Default::default()
-            },
+            Err(error) if configured.is_none() && error.kind() == std::io::ErrorKind::NotFound => {
+                DiskData {
+                    version: 1,
+                    ..Default::default()
+                }
+            }
             Err(_) => return Err("无法读取本机配置，请检查目录权限".into()),
         };
         if data.version > 1 {
@@ -57,15 +78,50 @@ impl LocalStore {
         }
         let digest = format!(
             "{:x}",
-            Sha256::digest(directory.to_string_lossy().as_bytes())
+            Sha256::digest(default_directory.to_string_lossy().as_bytes())
         );
-        let store = Self {
+        Ok(Self {
             path,
+            default_directory,
             data,
             key_account: format!("config-key-{}", &digest[..24]),
             key_cache: OnceLock::new(),
-        };
-        Ok(store)
+        })
+    }
+    pub fn directory(&self) -> &Path {
+        self.path.parent().unwrap()
+    }
+    pub fn relocate(&mut self, directory: &Path) -> AppResult<()> {
+        let directory = directory.canonicalize().map_err(|_| "无法访问选中的目录")?;
+        if self.directory().canonicalize().ok().as_ref() == Some(&directory) {
+            return Ok(());
+        }
+        let next = directory.join(DATA_FILE);
+        let pointer = self.default_directory.join(DIRECTORY_FILE);
+        let encoded = serde_json::to_vec(&directory).map_err(|_| "无法保存存储目录")?;
+        let content = serde_json::to_vec_pretty(&self.data).map_err(|_| "无法编码本机配置")?;
+        staged_file(&next, &content)?
+            .persist_noclobber(&next)
+            .map_err(|_| "无法创建数据文件，若目录已有 WorkTool 数据，请选择其他目录")?;
+        if let Err(error) = staged_file(&pointer, &encoded).and_then(|file| {
+            file.persist(&pointer)
+                .map(|_| ())
+                .map_err(|_| "无法启用新存储目录".into())
+        }) {
+            let _ = fs::remove_file(&next);
+            return Err(error);
+        }
+        let previous = std::mem::replace(&mut self.path, next);
+        // Keep a recoverable copy and free the old filename for a future move back.
+        if let Ok(backup) = tempfile::Builder::new()
+            .prefix("worktool-storage-backup-")
+            .tempdir_in(previous.parent().unwrap())
+        {
+            if fs::rename(&previous, backup.path().join(DATA_FILE)).is_ok() {
+                let _ = backup.keep();
+            }
+        }
+        Ok(())
     }
     fn key(&self, create: bool) -> AppResult<Vec<u8>> {
         self.cached_key(|| {
@@ -75,7 +131,6 @@ impl LocalStore {
                 Ok(key) if key.len() == 32 => Ok(key),
                 Err(keyring::Error::NoEntry)
                     if create
-                        && self.data.connections.is_empty()
                         && self.data.student_api.is_none()
                         && self.data.production_student_api.is_none() =>
                 {
@@ -101,19 +156,14 @@ impl LocalStore {
         Ok(key)
     }
     fn write(&self, data: &DiskData) -> AppResult<()> {
-        let directory = self.path.parent().ok_or("无效的配置目录")?;
-        let mut file =
-            tempfile::NamedTempFile::new_in(directory).map_err(|_| "无法写入本机配置")?;
         let content = serde_json::to_vec_pretty(data).map_err(|_| "无法编码本机配置")?;
-        file.write_all(&content).map_err(|_| "无法写入本机配置")?;
-        file.as_file()
-            .sync_all()
-            .map_err(|_| "无法持久化本机配置")?;
-        file.persist(&self.path).map_err(|_error| {
-            #[cfg(debug_assertions)]
-            eprintln!("本机配置文件替换失败: {}", _error.error);
-            "无法替换本机配置文件"
-        })?;
+        staged_file(&self.path, &content)?
+            .persist(&self.path)
+            .map_err(|_error| {
+                #[cfg(debug_assertions)]
+                eprintln!("本机配置文件替换失败: {}", _error.error);
+                "无法替换本机配置文件"
+            })?;
         Ok(())
     }
     pub fn preferences(&self) -> LocalPreferences {
@@ -160,38 +210,8 @@ impl LocalStore {
         self.data = next;
         Ok(())
     }
-    pub fn has_connection(&self, scope: &str) -> bool {
-        self.data.connections.contains_key(scope)
-    }
-    pub fn stored_connections(&self) -> Vec<String> {
-        self.data.connections.keys().cloned().collect()
-    }
-    pub fn connection(&self, scope: &str) -> AppResult<Option<DatabaseInput>> {
-        let Some(encrypted) = self.data.connections.get(scope) else {
-            return Ok(None);
-        };
-        let key = self.key(false)?;
-        let plain = decrypt(&key, encrypted)?;
-        serde_json::from_slice(&plain)
-            .map(Some)
-            .map_err(|_| "连接配置无法读取，请重新配置".into())
-    }
-    pub fn save_connection(&mut self, scope: &str, config: &DatabaseInput) -> AppResult<()> {
-        let key = self.key(true)?;
-        let plain = serde_json::to_vec(config).map_err(|_| "连接配置格式不正确")?;
-        let mut next = self.data.clone();
-        next.connections
-            .insert(scope.into(), encrypt(&key, &plain)?);
-        self.write(&next)?;
-        self.data = next;
-        Ok(())
-    }
-    pub fn remove_connection(&mut self, scope: &str) -> AppResult<()> {
-        let mut next = self.data.clone();
-        next.connections.remove(scope);
-        self.write(&next)?;
-        self.data = next;
-        Ok(())
+    pub fn has_legacy_database(&self) -> bool {
+        self.data.connections.contains_key("app")
     }
 
     pub fn shared(&self) -> SharedState {
@@ -258,6 +278,15 @@ impl LocalStore {
         Ok(())
     }
 }
+fn staged_file(path: &Path, content: &[u8]) -> AppResult<tempfile::NamedTempFile> {
+    let directory = path.parent().ok_or("无效的配置目录")?;
+    let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|_| "无法写入本机配置")?;
+    file.write_all(content).map_err(|_| "无法写入本机配置")?;
+    file.as_file()
+        .sync_all()
+        .map_err(|_| "无法持久化本机配置")?;
+    Ok(file)
+}
 fn encrypt(key: &[u8], plain: &[u8]) -> AppResult<String> {
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "加密密钥格式不正确")?;
     let mut nonce = [0; 12];
@@ -281,7 +310,7 @@ fn decrypt(key: &[u8], encrypted: &str) -> AppResult<Vec<u8>> {
 mod tests {
     use super::*;
     #[test]
-    fn authorized_key_is_reused_for_connections_and_api_without_another_keyring_read() {
+    fn authorized_key_is_reused_for_api_without_another_keyring_read() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = LocalStore::open(directory.path().into()).unwrap();
         let reads = std::cell::Cell::new(0);
@@ -293,15 +322,6 @@ mod tests {
         assert_eq!(store.cached_key(load).unwrap(), vec![7; 32]);
         assert_eq!(reads.get(), 1);
 
-        let config = DatabaseInput {
-            host: "127.0.0.1".into(),
-            port: 3306,
-            database: "test_only".into(),
-            user: "test_only".into(),
-            password: Some("dummy-test-password".into()),
-            tls: false,
-        };
-        store.save_connection("app", &config).unwrap();
         let credentials = StudentApiCredentials {
             token: "test-token".into(),
             user_id: "123".into(),
@@ -313,10 +333,6 @@ mod tests {
             .unwrap();
         for _ in 0..3 {
             assert_eq!(
-                store.connection("app").unwrap().unwrap().password,
-                config.password
-            );
-            assert_eq!(
                 store
                     .student_api(QueryEnvironment::Test)
                     .unwrap()
@@ -326,7 +342,6 @@ mod tests {
             );
         }
         let content = fs::read_to_string(&store.path).unwrap();
-        assert!(!content.contains("dummy-test-password"));
         assert!(!content.contains("test-token"));
         assert!(LocalStore::open(directory.path().into())
             .unwrap()
@@ -368,13 +383,64 @@ mod tests {
         assert_eq!(reopened.preferences().shortcut, "Alt+Space");
     }
     #[test]
+    fn relocating_preserves_credentials_and_resumes_writes_after_reopen() {
+        let original = tempfile::tempdir().unwrap();
+        let chosen = tempfile::tempdir().unwrap();
+        let mut store = LocalStore::open(original.path().into()).unwrap();
+        let key_account = store.key_account.clone();
+        let key = [7; 32];
+        store.key_cache.set(key.to_vec()).unwrap();
+        let credentials = StudentApiCredentials {
+            token: "test-token".into(),
+            user_id: "20".into(),
+            user_type: "100".into(),
+            platform: "4".into(),
+        };
+        store
+            .save_student_api(&credentials, QueryEnvironment::Test)
+            .unwrap();
+        store
+            .plugin_set("calendar", "test", serde_json::json!([1]))
+            .unwrap();
+        store.relocate(chosen.path()).unwrap();
+        let mut store = LocalStore::open(original.path().into()).unwrap();
+        assert_eq!(store.directory(), chosen.path().canonicalize().unwrap());
+        assert_eq!(store.key_account, key_account);
+        store.key_cache.set(key.to_vec()).unwrap();
+        assert_eq!(
+            store
+                .student_api(QueryEnvironment::Test)
+                .unwrap()
+                .unwrap()
+                .token,
+            "test-token"
+        );
+        assert_eq!(store.plugin_get("calendar", "test"), serde_json::json!([1]));
+        store.favorite("calendar", true).unwrap();
+        store.relocate(original.path()).unwrap();
+        let store = LocalStore::open(original.path().into()).unwrap();
+        assert_eq!(store.directory(), original.path().canonicalize().unwrap());
+        assert_eq!(store.shared().favorites, ["calendar"]);
+    }
+    #[test]
+    fn relocating_never_overwrites_an_existing_data_file() {
+        let original = tempfile::tempdir().unwrap();
+        let chosen = tempfile::tempdir().unwrap();
+        let existing = chosen.path().join(DATA_FILE);
+        fs::write(&existing, b"existing").unwrap();
+        let mut store = LocalStore::open(original.path().into()).unwrap();
+        assert!(store.relocate(chosen.path()).is_err());
+        assert_eq!(fs::read(existing).unwrap(), b"existing");
+        assert_eq!(store.directory(), original.path());
+    }
+    #[test]
     fn shared_data_and_plugin_data_survive_reopen_without_credentials() {
         let directory = tempfile::tempdir().unwrap();
         let mut store = LocalStore::open(directory.path().into()).unwrap();
 
-        store.favorite("workspace-check", true).unwrap();
+        store.favorite("calendar", true).unwrap();
         store.favorite("question-lookup", true).unwrap();
-        store.favorite("workspace-check", false).unwrap();
+        store.favorite("calendar", false).unwrap();
         store.record("question-lookup").unwrap();
         store
             .plugin_set(
@@ -396,36 +462,16 @@ mod tests {
         assert_eq!(reopened.plugin_get("missing", "key"), Value::Null);
     }
     #[test]
-    fn plugin_connections_survive_reopen() {
+    fn legacy_database_is_detected_without_decrypting_the_profile() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("worktool-config.json");
-        let mut connections = BTreeMap::new();
-        connections.insert("app".to_owned(), "app-ciphertext".to_owned());
-        connections.insert(
-            "plugin:question-lookup".to_owned(),
-            "plugin-ciphertext".to_owned(),
-        );
-        let data = DiskData {
-            version: 1,
-            preferences: LocalPreferences::default(),
-            connections,
-            student_api: None,
-            production_student_api: None,
-            favorites: Vec::new(),
-            history: Vec::new(),
-            plugin_data: BTreeMap::new(),
-        };
-        fs::write(&path, serde_json::to_vec(&data).unwrap()).unwrap();
         fs::write(
-            directory.path().join("reset-plugin-connections"),
-            "stale marker",
+            directory.path().join(DATA_FILE),
+            r#"{"version":1,"connections":{"app":"old-ciphertext"}}"#,
         )
         .unwrap();
-
-        let reopened = LocalStore::open(directory.path().into()).unwrap();
-
-        assert!(reopened.has_connection("app"));
-        assert!(reopened.has_connection("plugin:question-lookup"));
+        assert!(LocalStore::open(directory.path().into())
+            .unwrap()
+            .has_legacy_database());
     }
     #[test]
     fn api_ciphertext_survives_preference_changes_and_old_configs_remain_readable() {
@@ -463,22 +509,25 @@ mod tests {
         let mut store = LocalStore::open(directory.path().into()).unwrap();
         let entry = keyring::Entry::new("com.worktool.desktop", &store.key_account).unwrap();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let config = DatabaseInput {
-                host: "127.0.0.1".into(),
-                port: 3306,
-                database: "test_only".into(),
-                user: "test_only".into(),
-                password: Some("dummy-test-password".into()),
-                tls: false,
+            let credentials = StudentApiCredentials {
+                token: "test-token".into(),
+                user_id: "123".into(),
+                user_type: "1".into(),
+                platform: "4".into(),
             };
-            store.save_connection("app", &config).unwrap();
+            store
+                .save_student_api(&credentials, QueryEnvironment::Test)
+                .unwrap();
             let bytes = fs::read_to_string(&store.path).unwrap();
-            assert!(!bytes.contains("dummy-test-password"));
-            assert!(!bytes.contains("test_only"));
+            assert!(!bytes.contains("test-token"));
             let reopened = LocalStore::open(directory.path().into()).unwrap();
             assert_eq!(
-                reopened.connection("app").unwrap().unwrap().password,
-                config.password
+                reopened
+                    .student_api(QueryEnvironment::Test)
+                    .unwrap()
+                    .unwrap()
+                    .token,
+                credentials.token
             );
         }));
         let _ = entry.delete_credential();

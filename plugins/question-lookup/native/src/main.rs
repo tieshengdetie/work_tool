@@ -1,21 +1,16 @@
 #[allow(dead_code)]
 mod contract;
-#[path = "../../../sdk/native/database_config.rs"]
-#[allow(dead_code)]
-mod database_config;
+mod endpoints;
 mod machine_judge;
-#[path = "../../../sdk/native/mysql.rs"]
-mod mysql;
 mod question_api;
-mod question_database;
 mod student_images;
 mod task_queries;
 mod models {
-    pub use crate::database_config::DatabaseInput;
     pub type AppResult<T> = Result<T, String>;
 }
 
 use contract::{QueryEnvironment, StudentApiCredentials};
+use endpoints::QuestionEndpoints;
 use models::AppResult;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
@@ -36,46 +31,35 @@ async fn execute(request: Request) -> AppResult<Value> {
         return Err("工作进程协议版本不兼容".into());
     }
     let args = &request.args;
+    let environment = arg::<Option<QueryEnvironment>>(args, "environment")?.unwrap_or_default();
+    let defaults = QuestionEndpoints::defaults(environment);
+    let addresses = arg::<Option<QuestionEndpoints>>(args, "endpoints")?
+        .unwrap_or_default()
+        .validated(&defaults)?;
     match request.operation.as_str() {
         "machine_judge" => {
-            return machine_judge::machine_judge(arg(args, "host")?, arg(args, "requestJson")?)
-                .await
+            return machine_judge::machine_judge(
+                &addresses.machine_judge,
+                arg(args, "requestJson")?,
+            )
+            .await;
         }
         "question_query" => {
             let question: String = arg(args, "questionId")?;
             let scan: Option<String> = arg(args, "scanReqId")?;
             let target: Option<String> = arg(args, "target")?;
-            let environment =
-                arg::<Option<QueryEnvironment>>(args, "environment")?.unwrap_or_default();
-            let result = if let Some(config) =
-                arg::<Option<database_config::DatabaseInput>>(args, "database")?
-            {
-                let pool = mysql::connect(&config).await?;
-                tokio::time::timeout(
-                    std::time::Duration::from_secs(12),
-                    question_database::question_lookup(
-                        &pool,
-                        question.trim(),
-                        scan.as_deref(),
-                        target.as_deref(),
-                    ),
-                )
-                .await
-                .map_err(|_| "数据库查询超时")??
-            } else {
-                question_api::question_api_lookup(
-                    question.trim(),
-                    scan.as_deref(),
-                    target.as_deref().unwrap_or("both"),
-                    environment,
-                )
-                .await?
-            };
+            let result = question_api::question_api_lookup(
+                question.trim(),
+                scan.as_deref(),
+                target.as_deref().unwrap_or("both"),
+                environment,
+                &addresses.question,
+            )
+            .await?;
             return Ok(json!(result));
         }
         _ => {}
     }
-    let environment: Option<QueryEnvironment> = arg(args, "environment")?;
     let credentials: StudentApiCredentials = arg(args, "credentials")?;
     match request.operation.as_str() {
         "student_image_query" => {
@@ -84,11 +68,18 @@ async fn execute(request: Request) -> AppResult<Value> {
                 arg(args, "scanReqId")?,
                 arg(args, "homeworkId")?,
                 environment,
+                &addresses,
             )
             .await
         }
         "task_base_info" => {
-            task_queries::task_base_info(&credentials, arg(args, "taskId")?, environment).await
+            task_queries::task_base_info(
+                &credentials,
+                arg(args, "taskId")?,
+                environment,
+                &addresses,
+            )
+            .await
         }
         "task_grade_detail" => {
             task_queries::task_grade_detail(
@@ -98,6 +89,7 @@ async fn execute(request: Request) -> AppResult<Value> {
                 arg(args, "classType")?,
                 arg(args, "studentName")?,
                 environment,
+                &addresses,
             )
             .await
         }
@@ -107,6 +99,7 @@ async fn execute(request: Request) -> AppResult<Value> {
                 arg(args, "taskId")?,
                 arg(args, "studentId")?,
                 environment,
+                &addresses,
             )
             .await
         }
@@ -117,6 +110,7 @@ async fn execute(request: Request) -> AppResult<Value> {
                 arg(args, "studentId")?,
                 arg(args, "resourceId")?,
                 environment,
+                &addresses,
             )
             .await
         }

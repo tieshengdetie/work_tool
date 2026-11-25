@@ -2,33 +2,9 @@ use crate::{
     models::AppResult,
     student_images::{error_details, response_excerpt},
 };
-use reqwest::{redirect::Policy, Client, Url};
+use reqwest::{redirect::Policy, Client};
 use serde_json::Value;
 use std::time::Duration;
-
-fn endpoint(host: &str) -> AppResult<Url> {
-    let mut url =
-        Url::parse(host.trim()).map_err(|_| "请输入完整的 http:// 或 https:// host 地址")?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(
-            "host 仅支持 HTTP/HTTPS 地址和可选的路径前缀，不包含账号、查询参数或片段".into(),
-        );
-    }
-    let prefix = url.path().trim_end_matches('/');
-    let path = if prefix.ends_with("/v2/recognize/machine/Judge/public") {
-        prefix.to_owned()
-    } else {
-        format!("{prefix}/v2/recognize/machine/Judge/public")
-    };
-    url.set_path(&path);
-    Ok(url)
-}
 
 fn request_body(text: &str) -> AppResult<&str> {
     if text.len() > 10 * 1024 * 1024 {
@@ -64,8 +40,7 @@ fn read_response(status: reqwest::StatusCode, body: &str) -> AppResult<Value> {
     Ok(value)
 }
 
-pub async fn machine_judge(host: String, request_json: String) -> AppResult<Value> {
-    let endpoint = endpoint(&host)?;
+pub async fn machine_judge(endpoint: &str, request_json: String) -> AppResult<Value> {
     let body = request_body(&request_json)?;
     let detail = |message: String| format!("请求地址：{endpoint}\n请求方式：POST\n{message}");
     let client = Client::builder()
@@ -76,7 +51,7 @@ pub async fn machine_judge(host: String, request_json: String) -> AppResult<Valu
         .map_err(|e| detail(error_details(&e, "")))?;
     // public 接口不读取或发送本机认证头。
     let response = client
-        .post(endpoint.clone())
+        .post(endpoint)
         .header("content-type", "application/json")
         .body(body.to_owned())
         .send()
@@ -93,30 +68,6 @@ pub async fn machine_judge(host: String, request_json: String) -> AppResult<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn preserves_prefix_and_rejects_credentials() {
-        assert_eq!(
-            endpoint("http://localhost:8993").unwrap().as_str(),
-            "http://localhost:8993/v2/recognize/machine/Judge/public"
-        );
-        assert_eq!(
-            endpoint("https://example.com/dream-qwen/").unwrap().path(),
-            "/dream-qwen/v2/recognize/machine/Judge/public"
-        );
-        assert_eq!(
-            endpoint("https://example.com/v2/recognize/machine/Judge/public")
-                .unwrap()
-                .path(),
-            "/v2/recognize/machine/Judge/public"
-        );
-        for host in [
-            "file:///tmp/x",
-            "https://user:password@example.com",
-            "https://example.com?token=secret",
-        ] {
-            assert!(endpoint(host).is_err());
-        }
-    }
     #[test]
     fn raw_request_and_server_errors_are_preserved() {
         let body = r#"{"student_id":9999999999999999999}"#;

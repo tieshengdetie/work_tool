@@ -4,7 +4,7 @@ type Call = <T>(command: string, args?: Record<string, unknown>) => Promise<Resu
 type Subscribe = <T>(name: string, callback: (payload: T) => void) => () => void
 export const initialState: AppState = {
   version: '0.2.0', platform: 'preview', preferences: { shortcut: 'CommandOrControl+Shift+Space', floating: true },
-  database: null, pluginDatabases: {}, storedConnections: [], status: { connected: false, message: '尚未配置应用数据库' }
+  storageDirectory: '', legacyDatabase: false
 }
 export function createDesktop(call: Call, subscribe: Subscribe, isTauri: () => boolean): DesktopAPI {
 return {
@@ -20,23 +20,20 @@ return {
   authenticatorRestore: (password, replaceExisting = false) => call('authenticator_restore', { password, replaceExisting }),
   onAuthenticatorChanged: callback => subscribe('authenticator:changed', callback),
   calendarUpdateSchedule: (date, expected, event) => call('calendar_update_schedule', { date, expected, event }),
-  machineJudge: (host, requestJson) => call('machine_judge', { host, requestJson }),
+  machineJudge: (requestJson, environment = 'test') => call('machine_judge', { requestJson, environment }),
   state: () => isTauri() ? call('app_state') : Promise.resolve({ ok: true, data: initialState }),
   launcherState: () => isTauri() ? call('launcher_state') : Promise.resolve({ ok: true, data: { connected: false, favorites: [], recent: [] } }),
   launchApplication: (id, text) => call('launch_application', { id, text }),
   takeJsonInput: () => call('take_json_input'),
-  testDatabase: (scope, input) => call('test_database', { scope, input }),
-  saveDatabase: (scope, input) => call('save_database', { scope, input }),
-  removeDatabase: scope => call('remove_database', { scope }),
-  reconnect: () => call('reconnect'),
+  chooseStorageDirectory: () => call('choose_storage_directory'),
   shared: () => call('shared_state'),
   favorite: (id, value) => call('favorite', { id, value }),
   record: id => call('record', { id }),
   pluginGet: (id, key) => call('plugin_get', { id, key }),
   pluginSet: (id, key, value) => call('plugin_set', { id, key, value }),
-  pluginQuery: (id, sql) => call('plugin_query', { id, sql }),
-  pluginConnection: (id, environment = 'test') => call('plugin_connection', { id, environment }),
-  questionQuery: (questionId, scanReqId, target, environment = 'test', method = 'api') => call('question_query', { questionId, scanReqId, target, environment, method }),
+  questionEndpointSettings: environment => call('question_endpoint_settings', { environment }),
+  saveQuestionEndpoints: (environment, input) => call('save_question_endpoints', { environment, input }),
+  questionQuery: (questionId, scanReqId, target, environment = 'test') => call('question_query', { questionId, scanReqId, target, environment }),
   studentApiProfile: (environment = 'test') => call('student_api_profile', { environment }),
   saveStudentApi: (input, environment = 'test') => call('save_student_api', { input, environment }),
   studentImageQuery: (scanReqId, homeworkId, environment = 'test') => call('student_image_query', { scanReqId, homeworkId, environment }),

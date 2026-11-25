@@ -5,9 +5,8 @@ export { unwrap } from './index'
 
 let consumed = false
 const operations: Record<string, string> = {
-  plugin_get: 'storage.get', plugin_set: 'storage.set', plugin_query: 'database.query',
-  plugin_connection: 'database.connection', test_database: 'database.test', save_database: 'database.save',
-  remove_database: 'database.remove', read_clipboard: 'clipboard.read', window_activity: 'workspace.activity',
+  plugin_get: 'storage.get', plugin_set: 'storage.set',
+  read_clipboard: 'clipboard.read', window_activity: 'workspace.activity',
   open_plugin: 'workspace.detach', record: 'workspace.record'
 }
 async function call<T>(command: string, args?: Record<string, unknown>): Promise<Result<T>> {

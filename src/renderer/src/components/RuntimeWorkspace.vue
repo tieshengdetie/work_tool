@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -9,17 +9,28 @@ import { reason, type Initialization } from '../extensions'
 
 const runtime = ref<Initialization>(), frame = ref<HTMLIFrameElement>(), error = ref('')
 const loading = ref(true), dirty = ref(false), menu = ref(false), confirmClose = ref(false)
+const changingWindow = ref(false)
 const feature = computed(() => runtime.value?.manifest.features.find(item => item.id === runtime.value?.feature))
 let port: MessagePort | undefined, initialized = false, pending = 0
 let activity = true
 let timeout: ReturnType<typeof setTimeout>
 const stops: (() => void)[] = []
 const action = async (name: string) => {
+  const current = runtime.value
+  const changesWindow = name === 'detach' || name === 'toggle-maximize'
+  if (changesWindow) {
+    if (!current || changingWindow.value || (name === 'detach' && current.detached)) return
+    changingWindow.value = true
+  }
   try {
     await invoke('runtime_window', { action: name })
-    if (name === 'pin' && runtime.value) runtime.value.pinned = !runtime.value.pinned
+    if (changesWindow && current) current.detached = true
+    if (name === 'pin' && current) current.pinned = !current.pinned
   } catch (failure) { error.value = reason(failure) }
-  menu.value = false
+  finally {
+    if (changesWindow) changingWindow.value = false
+    menu.value = false
+  }
 }
 function close() {
   if (dirty.value) { confirmClose.value = true; menu.value = false; return }
@@ -59,14 +70,19 @@ function key(event: KeyboardEvent) {
 onMounted(async () => {
   window.addEventListener('message', connect)
   try {
-    stops.push(await getCurrentWindow().onCloseRequested(event => { event.preventDefault(); close() }))
-    stops.push(await listen('runtime:detached', () => { if (runtime.value) runtime.value.detached = true }))
     stops.push(desktop.onChanged(() => notify('app:changed')))
     stops.push(desktop.onWindowActivity(active => { activity = active; notify('window:activity', active) }))
     stops.push(desktop.onAuthenticatorChanged(() => notify('authenticator:changed')))
-    runtime.value = await invoke('runtime_initialize')
+    const [initialization] = await Promise.all([
+      invoke<Initialization>('runtime_initialize'),
+      getCurrentWindow().onCloseRequested(event => { event.preventDefault(); close() }).then(stop => stops.push(stop)),
+      listen('runtime:detached', () => { if (runtime.value) runtime.value.detached = true }).then(stop => stops.push(stop)),
+    ])
+    runtime.value = initialization
     timeout = setTimeout(() => { if (loading.value) { error.value = '插件启动超时。请关闭此工作区后重试。'; loading.value = false } }, 10_000)
   } catch (failure) { error.value = reason(failure); loading.value = false }
+  await nextTick()
+  await action('shell-ready')
 })
 onUnmounted(() => { window.removeEventListener('message', connect); port?.close(); clearTimeout(timeout); stops.forEach(stop => stop()) })
 </script>
@@ -75,16 +91,22 @@ onUnmounted(() => { window.removeEventListener('message', connect); port?.close(
   <main class="runtime-shell" @keydown="key">
     <header class="runtime-bar">
       <button v-if="!runtime?.detached" class="icon-button" title="返回启动器" aria-label="返回启动器" @click="action('back')"><ArrowLeft :size="18" /></button>
-      <img v-if="runtime" :src="runtime.iconUrl" width="29" height="29" alt="" />
-      <strong>{{ runtime?.manifest.name ?? 'WorkTool' }}</strong>
-      <span v-if="feature?.name && feature.name !== runtime?.manifest.name" class="wt-label">{{ feature.name }}</span>
+      <div class="runtime-title" :title="runtime?.detached ? '双击最大化或还原' : '双击分离并最大化'" @dblclick="action('toggle-maximize')">
+        <img v-if="runtime" :src="runtime.iconUrl" width="29" height="29" alt="" draggable="false" />
+        <strong>{{ runtime?.manifest.name ?? 'WorkTool' }}</strong>
+        <span v-if="feature?.name && feature.name !== runtime?.manifest.name" class="wt-label">{{ feature.name }}</span>
+      </div>
       <div class="runtime-actions">
-        <button v-if="!runtime?.detached" class="button secondary" @click="action('detach')"><ExternalLink :size="15" />分离窗口</button>
+        <button v-if="!runtime?.detached" class="button secondary" :disabled="!runtime || changingWindow" @click="action('detach')"><ExternalLink :size="15" />分离窗口</button>
         <button v-else class="icon-button" :class="{ 'is-pinned': runtime.pinned }" :aria-pressed="runtime.pinned" aria-label="窗口置顶" title="窗口置顶" @click="action('pin')"><Pin :size="18" /></button>
         <button class="icon-button" aria-label="运行菜单" :aria-expanded="menu" @click="menu = !menu"><MoreHorizontal :size="20" /></button>
         <button v-if="!runtime?.detached" class="icon-button" aria-label="关闭工作区" title="关闭工作区" @click="close"><X :size="18" /></button>
       </div>
-      <div v-if="menu" class="launch-menu runtime-menu"><button @click="action('minimize')">最小化</button><button @click="close">停止运行</button></div>
+      <div v-if="menu" class="launch-menu runtime-menu">
+        <button v-if="runtime?.detached" @click="action('toggle-maximize')">最大化／还原</button>
+        <button @click="action('minimize')">最小化</button>
+        <button @click="close">停止运行</button>
+      </div>
     </header>
     <p v-if="error" class="workspace-status status-error" role="alert">{{ error }}</p>
     <p v-else-if="loading" class="workspace-status" role="status">正在启动插件…</p>

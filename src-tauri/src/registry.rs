@@ -12,10 +12,19 @@ use std::{
 };
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 
+const QUESTION_ENDPOINTS_VERSION: Version = Version::new(1, 1, 0);
 const SDK: Version = Version::new(1, 0, 0);
 const MAX_PACKAGE: u64 = 24 * 1024 * 1024;
 pub const MAX_INPUT: usize = 1024 * 1024;
 const OFFICIAL: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/official.rs"));
+pub(crate) const RETIRED_WORKSPACE_CHECK_ID: &str = "workspace-check";
+
+fn check_retired(id: &str) -> AppResult<()> {
+    if id == RETIRED_WORKSPACE_CHECK_ID {
+        return Err("此插件已停用，无法安装".into());
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -31,8 +40,8 @@ pub struct Manifest {
     style: String,
     pub permissions: BTreeSet<String>,
     pub features: Vec<Feature>,
-    #[serde(default)]
-    pub external_database: bool,
+    #[serde(default, rename = "externalDatabase", skip_serializing)]
+    _legacy_external_database: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     worker: Option<WorkerManifest>,
 }
@@ -194,21 +203,11 @@ fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
         ) && !(official
             && matches!(
                 permission.as_str(),
-                "database.read"
-                    | "native.question"
-                    | "worker"
-                    | "native.authenticator"
-                    | "images.remote"
+                "native.question" | "worker" | "native.authenticator" | "images.remote"
             ))
         {
             return Err(format!("当前来源不能申请权限：{permission}"));
         }
-    }
-    if manifest.external_database
-        && !(manifest.permissions.contains("database.read")
-            || manifest.permissions.contains("native.question"))
-    {
-        return Err("数据源配置需要数据库权限".into());
     }
     let script = files.remove(&manifest.entry).ok_or("缺少脚本入口")?;
     let style = files.remove(&manifest.style).ok_or("缺少样式文件")?;
@@ -334,6 +333,9 @@ impl Registry {
         let mut official = BTreeMap::new();
         for bytes in OFFICIAL {
             let pkg = Arc::new(unpack(bytes, true)?);
+            if pkg.manifest.id == RETIRED_WORKSPACE_CHECK_ID {
+                continue;
+            }
             if official.insert(pkg.manifest.id.clone(), pkg).is_some() {
                 return Err("官方目录存在重复插件 ID".into());
             }
@@ -365,25 +367,54 @@ impl Registry {
             }
             Err(error) => return Err(error.to_string()),
         };
+        if let Some(entry) = index.entries.remove(RETIRED_WORKSPACE_CHECK_ID) {
+            atomic_write(
+                &path,
+                &serde_json::to_vec(&index).map_err(|e| e.to_string())?,
+            )?;
+            remove_release(&dir, &entry);
+        }
         let mut packages = BTreeMap::new();
+        let mut superseded = None;
         for (id, entry) in &mut index.entries {
             if entry.release == "bundled" {
                 if let Some(package) = official.get(id) {
                     packages.insert(id.clone(), package.clone());
                 }
-            } else if valid_digest(&entry.release) {
-                let file = dir
-                    .join("releases")
-                    .join(format!("{}.wtplugin", entry.release));
-                if let Ok(package) = read_package(&file, false) {
-                    if package.manifest.id == *id
-                        && format_digest(&package.digest) == entry.release
-                        && (!official.contains_key(id) || package.official)
-                    {
-                        packages.insert(id.clone(), Arc::new(package));
-                    }
-                }
+                continue;
             }
+            let package = valid_digest(&entry.release)
+                .then(|| {
+                    let file = dir
+                        .join("releases")
+                        .join(format!("{}.wtplugin", entry.release));
+                    read_package(&file, false).ok().filter(|package| {
+                        package.manifest.id == *id
+                            && format_digest(&package.digest) == entry.release
+                            && (!official.contains_key(id) || package.official)
+                    })
+                })
+                .flatten();
+            if id == crate::models::QUESTION_PLUGIN_ID
+                && package
+                    .as_ref()
+                    .is_none_or(|package| package.manifest.version < QUESTION_ENDPOINTS_VERSION)
+            {
+                if let Some(package) = official.get(id) {
+                    superseded = Some(entry.clone());
+                    entry.release = "bundled".into();
+                    packages.insert(id.clone(), package.clone());
+                }
+            } else if let Some(package) = package {
+                packages.insert(id.clone(), Arc::new(package));
+            }
+        }
+        if let Some(previous) = superseded {
+            atomic_write(
+                &path,
+                &serde_json::to_vec(&index).map_err(|e| e.to_string())?,
+            )?;
+            remove_release(&dir, &previous);
         }
         Ok(Self {
             dir,
@@ -444,6 +475,12 @@ impl Registry {
     }
     fn install(&self, package: Arc<Package>, raw: Option<&[u8]>) -> AppResult<()> {
         let id = &package.manifest.id;
+        check_retired(id)?;
+        if id == crate::models::QUESTION_PLUGIN_ID
+            && package.manifest.version < QUESTION_ENDPOINTS_VERSION
+        {
+            return Err("请安装支持分环境接口地址的题目数据查询版本".into());
+        }
         if self.official.contains_key(id) && !package.official {
             return Err("官方插件 ID 由随应用发布的目录保留".into());
         }
@@ -478,18 +515,9 @@ impl Registry {
         if let Some(entry) =
             previous.filter(|entry| installed.index.entries[id].release != entry.release)
         {
-            self.remove_release(&entry);
+            remove_release(&self.dir, &entry);
         }
         Ok(())
-    }
-    fn remove_release(&self, previous: &Entry) {
-        if valid_digest(&previous.release) {
-            let _ = fs::remove_file(
-                self.dir
-                    .join("releases")
-                    .join(format!("{}.wtplugin", previous.release)),
-            );
-        }
     }
     fn toggle(&self, id: &str, enabled: Option<bool>) -> AppResult<()> {
         let mut installed = self.installed.lock().unwrap();
@@ -502,9 +530,17 @@ impl Registry {
             let previous = next.entries.remove(id).unwrap();
             self.commit(&mut installed, next)?;
             installed.packages.remove(id);
-            self.remove_release(&previous);
+            remove_release(&self.dir, &previous);
         }
         Ok(())
+    }
+}
+fn remove_release(dir: &Path, entry: &Entry) {
+    if valid_digest(&entry.release) {
+        let _ = fs::remove_file(
+            dir.join("releases")
+                .join(format!("{}.wtplugin", entry.release)),
+        );
     }
 }
 fn valid_digest(value: &str) -> bool {
@@ -562,6 +598,7 @@ pub async fn plugin_inspect(window: WebviewWindow) -> AppResult<Option<(String, 
     let path = path.path().to_owned();
     tauri::async_runtime::spawn_blocking(move || {
         let package = read_package(&path, false)?;
+        check_retired(&package.manifest.id)?;
         Ok(Some((
             path.to_string_lossy().into_owned(),
             package.listing(false, false, None, 0),
@@ -641,15 +678,6 @@ pub async fn plugin_clear_data(
     let runtimes = app.state::<runtime::Runtimes>();
     let _runtime_guard = runtimes.prevent_mutation(&id).await?;
     let _guard = context.mutation.lock().await;
-    let uses_database = context.local.lock().await.has_connection("app");
-    if uses_database {
-        context
-            .databases
-            .lock()
-            .await
-            .clear_plugin_data(&id)
-            .await?;
-    }
     context.local.lock().await.clear_plugin_data(&id)?;
     changed(&app);
     Ok(())
@@ -745,6 +773,43 @@ mod tests {
             .unwrap()
             .installed("calendar")
             .is_none());
+    }
+    #[test]
+    fn retired_plugin_is_removed_during_upgrade_and_cannot_be_reinstalled() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path().join("plugin-registry");
+        let releases = dir.join("releases");
+        fs::create_dir_all(&releases).unwrap();
+        let id = RETIRED_WORKSPACE_CHECK_ID;
+        let (raw, package) = local(&build_package(id, "1.0.0", &["storage"]));
+        let digest = format_digest(&package.digest);
+        let file = releases.join(format!("{digest}.wtplugin"));
+        fs::write(&file, &raw).unwrap();
+        let path = dir.join("index.json");
+        for release in ["bundled", digest.as_str()] {
+            fs::write(
+                &path,
+                serde_json::to_vec(&json!({
+                    "entries": {
+                        (id): { "release": release, "enabled": true },
+                        "json-tools": { "release": "bundled", "enabled": true }
+                    }
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            let registry = Registry::open(directory.path()).unwrap();
+            assert!(registry.installed(id).is_none());
+            assert!(registry.installed("json-tools").is_some());
+            assert!(!registry
+                .catalog(|_| 0)
+                .iter()
+                .any(|entry| entry.manifest.id == id));
+            assert!(registry.install(package.clone(), Some(&raw)).is_err());
+            let index: Index = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert!(!index.entries.contains_key(id));
+        }
+        assert!(!file.exists());
     }
     #[test]
     fn input_matching_checks_shape_and_utf8_byte_limit() {

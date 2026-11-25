@@ -1,22 +1,23 @@
-export interface DatabaseInput {
-  host: string
-  port: number
-  user: string
-  password?: string
-  database: string
-  tls: boolean
-}
-export interface DatabaseProfile extends Omit<DatabaseInput, 'password'> { hasPassword: boolean }
-export interface LocalPreferences { shortcut: string; floating: boolean; position?: { x: number; y: number } }
-export interface PluginManifest { id: string; name: string; description: string; category: string; icon: string; externalDatabase: boolean }
+export type DoubleTapKey = 'control' | 'shift' | 'alt' | 'meta'
+export interface LocalPreferences { shortcut: string; floating: boolean; position?: { x: number; y: number }; doubleTapKey?: DoubleTapKey | null }
+export interface PluginManifest { id: string; name: string; description: string; category: string; icon: string }
 export interface HistoryItem { id: number; pluginId: string; action: string; createdAt: string }
 export interface SharedState { favorites: string[]; history: HistoryItem[] }
 export interface LauncherState { connected: boolean; favorites: string[]; recent: string[] }
 export interface CalendarSchedule { id: string; date: string; title: string; time: string; endTime: string; notes: string }
 export type QuestionQueryTarget = 'processed' | 'judge' | 'both'
-export type QuestionQueryMethod = 'api' | 'database'
 export type QueryEnvironment = 'test' | 'production'
-export interface PluginConnection { profile: DatabaseProfile | null; configured: boolean; connected: boolean }
+export interface QuestionEndpoints {
+  question: string
+  studentImage: string
+  taskBaseInfo: string
+  taskGradeDetail: string
+  taskResources: string
+  taskStudyReport: string
+  machineJudge: string
+  authOrigin: string
+}
+export interface QuestionEndpointSettings { current: QuestionEndpoints; defaults: QuestionEndpoints }
 export interface QuestionLookup { questionId: string; scanReqId: string | null; processed: Record<string, unknown>[]; judge: Record<string, unknown>[] }
 export interface StudentApiInput { token: string; userId: string; userType: string; platform: string }
 export interface StudentApiProfile { configured: boolean; userId: string; userType: string; platform: string }
@@ -24,10 +25,8 @@ export interface AppState {
   version: string
   platform: string
   preferences: LocalPreferences
-  database: DatabaseProfile | null
-  pluginDatabases: Record<string, DatabaseProfile>
-  storedConnections: string[]
-  status: { connected: boolean; message: string }
+  storageDirectory: string
+  legacyDatabase: boolean
 }
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 export interface AuthenticatorInput { issuer: string; account: string; secret: string; algorithm: string; digits: number; period: number }
@@ -49,23 +48,20 @@ export interface DesktopAPI {
   authenticatorRestore(password: string, replaceExisting?: boolean): Promise<Result<AuthenticatorImportReport | null>>
   onAuthenticatorChanged(callback: () => void): () => void
   calendarUpdateSchedule(date: string, expected: CalendarSchedule | null, event: CalendarSchedule | null): Promise<Result<CalendarSchedule[]>>
-  machineJudge(host: string, requestJson: string): Promise<Result<unknown>>
+  machineJudge(requestJson: string, environment?: QueryEnvironment): Promise<Result<unknown>>
   state(): Promise<Result<AppState>>
   launcherState(): Promise<Result<LauncherState>>
   launchApplication(id: string, text?: string): Promise<Result<void>>
   takeJsonInput(): Promise<Result<string | null>>
-  testDatabase(scope: string, input: DatabaseInput): Promise<Result<string>>
-  saveDatabase(scope: string, input: DatabaseInput): Promise<Result<string>>
-  removeDatabase(scope: string): Promise<Result<void>>
-  reconnect(): Promise<Result<string>>
+  chooseStorageDirectory(): Promise<Result<boolean>>
   shared(): Promise<Result<SharedState>>
   favorite(id: string, value: boolean): Promise<Result<void>>
   record(id: string): Promise<Result<void>>
   pluginGet(id: string, key: string): Promise<Result<unknown>>
   pluginSet(id: string, key: string, value: unknown): Promise<Result<void>>
-  pluginQuery(id: string, sql: string): Promise<Result<Record<string, unknown>[]>>
-  pluginConnection(id: string, environment?: QueryEnvironment): Promise<Result<PluginConnection>>
-  questionQuery(questionId: string, scanReqId?: string, target?: QuestionQueryTarget, environment?: QueryEnvironment, method?: QuestionQueryMethod): Promise<Result<QuestionLookup>>
+  questionEndpointSettings(environment: QueryEnvironment): Promise<Result<QuestionEndpointSettings>>
+  saveQuestionEndpoints(environment: QueryEnvironment, input: QuestionEndpoints): Promise<Result<void>>
+  questionQuery(questionId: string, scanReqId?: string, target?: QuestionQueryTarget, environment?: QueryEnvironment): Promise<Result<QuestionLookup>>
   studentApiProfile(environment?: QueryEnvironment): Promise<Result<StudentApiProfile>>
   saveStudentApi(input: StudentApiInput, environment?: QueryEnvironment): Promise<Result<void>>
   studentImageQuery(scanReqId: string, homeworkId: string, environment?: QueryEnvironment): Promise<Result<unknown>>

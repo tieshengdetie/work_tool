@@ -33,6 +33,7 @@ fn main() {
     .unwrap();
     const COMMANDS: &[&str] = &[
         "app_state",
+        "choose_storage_directory",
         "drag_end",
         "drag_start",
         "favorite",
@@ -51,16 +52,14 @@ fn main() {
         "plugin_install",
         "plugin_manage",
         "read_clipboard",
-        "reconnect",
-        "remove_database",
+        "question_endpoint_settings",
+        "save_question_endpoints",
         "runtime_initialize",
         "runtime_request",
         "runtime_window",
-        "save_database",
         "save_preferences",
         "set_shortcut_recording",
         "shared_state",
-        "test_database",
         "toggle_panel",
         "window_activity",
     ];

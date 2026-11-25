@@ -6,22 +6,12 @@ use reqwest::Client;
 use serde_json::Value;
 use std::time::Duration;
 
-fn question_api_endpoint(environment: QueryEnvironment) -> &'static str {
-    match environment {
-        QueryEnvironment::Test => {
-            "https://api.ebag-test.readboy.com/dream-qwen/v1/recognize/GetStudentSingleQuestionData"
-        }
-        QueryEnvironment::Production => {
-            "https://api.ebag.readboy.com/dream-qwen/v1/recognize/GetStudentSingleQuestionData"
-        }
-    }
-}
-
 pub async fn question_api_lookup(
     question_id: &str,
     scan_req_id: Option<&str>,
     target: &str,
     environment: QueryEnvironment,
+    endpoint: &str,
 ) -> AppResult<QuestionLookup> {
     if !matches!(target, "processed" | "judge" | "both") {
         return Err("查询类型不正确".into());
@@ -60,13 +50,13 @@ pub async fn question_api_lookup(
         }
         _ => serde_json::json!({ "question_id": question }),
     };
-    let endpoint = question_api_endpoint(environment);
     let context = format!(
         "请求环境：{}\n请求地址：{}",
         environment_label(environment),
         endpoint
     );
     let response = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(40))
         .build()

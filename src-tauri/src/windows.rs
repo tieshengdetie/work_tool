@@ -2,6 +2,7 @@ use crate::{
     commands::settings_only,
     floating::{self, Rect, Screen},
     models::{AppResult, LocalPreferences, Position},
+    shortcut_tap::ShortcutTap,
     AppContext,
 };
 use std::sync::{
@@ -30,7 +31,6 @@ struct WindowState {
     drag: Mutex<Option<DragSession>>,
     suppress_click: AtomicBool,
     snap_generation: AtomicU64,
-    launcher_generation: AtomicU64,
     launcher_loading: AtomicBool,
     screen: Mutex<Option<(i32, i32)>>,
 }
@@ -143,10 +143,12 @@ pub fn show_launcher(app: &AppHandle) {
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || show_launcher_now(&handle));
 }
+pub fn show_launcher_from_double_tap(app: &AppHandle) {
+    if !app.state::<WindowState>().shortcut_recording.load(Ordering::Relaxed) {
+        show_launcher(app);
+    }
+}
 fn show_launcher_now(app: &AppHandle) {
-    app.state::<WindowState>()
-        .launcher_generation
-        .fetch_add(1, Ordering::Relaxed);
     let existing = app.get_webview_window("launcher");
     let created = existing.is_none();
     if created {
@@ -232,9 +234,6 @@ pub async fn launcher_ready(app: AppHandle, window: WebviewWindow) -> AppResult<
     if window.label() != "launcher" {
         return Err("不允许的窗口操作".into());
     }
-    app.state::<WindowState>()
-        .launcher_generation
-        .fetch_add(1, Ordering::Relaxed);
     window.show().map_err(|_| "无法显示应用列表")?;
     window.set_focus().map_err(|_| "无法激活应用列表")?;
     app.state::<WindowState>()
@@ -243,35 +242,13 @@ pub async fn launcher_ready(app: AppHandle, window: WebviewWindow) -> AppResult<
     let _ = window.emit("window:activity", true);
     Ok(())
 }
-// Allow the initiating IPC response to finish, then release the popup's WebView.
-// Reopening invalidates this dismissal so a rapid second hotkey stays open.
 pub fn dismiss_launcher(app: &AppHandle) {
     let Some(window) = app.get_webview_window("launcher") else {
         return;
     };
-    let generation = app
-        .state::<WindowState>()
-        .launcher_generation
-        .fetch_add(1, Ordering::Relaxed)
-        + 1;
     let _ = window.emit("window:activity", false);
+    // Keep the rendered launcher and its lists available for the next invocation.
     let _ = window.hide();
-    let app = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-        let handle = app.clone();
-        let _ = app.run_on_main_thread(move || {
-            if handle
-                .state::<WindowState>()
-                .launcher_generation
-                .load(Ordering::Relaxed)
-                == generation
-                && !window.is_visible().unwrap_or(false)
-            {
-                let _ = window.destroy();
-            }
-        });
-    });
 }
 pub fn set_floating(app: &AppHandle, preferences: &LocalPreferences) -> tauri::Result<()> {
     if !preferences.floating {
@@ -372,6 +349,12 @@ pub fn setup(
     preferences: &LocalPreferences,
 ) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(WindowState::default());
+    app.manage(ShortcutTap::default());
+    let tap = app.state::<ShortcutTap>();
+    let tap_error = tap.prepare(app.handle(), preferences.double_tap_key, false).err();
+    if tap_error.is_none() {
+        tap.set(preferences.double_tap_key);
+    }
     set_floating(app.handle(), preferences)?;
     show_launcher(app.handle());
     let open = MenuItem::with_id(app, "open", "打开启动器", true, None::<&str>)?;
@@ -409,11 +392,12 @@ pub fn setup(
         })
         .build(app)?;
     // 即使快捷键注册失败，应用和设置页仍应可用。
-    if register_shortcut(app.handle(), &preferences.shortcut).is_err() {
+    let shortcut_error = register_shortcut(app.handle(), &preferences.shortcut).err();
+    if let Some(error) = shortcut_error.or(tap_error) {
         let handle = app.handle().clone();
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-            let _ = handle.emit("app:notice", "快捷键未注册，请到本机偏好中修改");
+            let _ = handle.emit("app:notice", error);
         });
     }
     Ok(())

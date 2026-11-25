@@ -17,6 +17,7 @@ const state = ref<LauncherState>({ connected: false, favorites: [], recent: [] }
 const query = ref(''), suggested = ref(''), error = ref('')
 const search = ref<HTMLInputElement>()
 const loaded = ref(false), busy = ref(false), selected = ref('')
+const historyLoaded = ref(false)
 const menu = ref<{ tile: PluginTile; x: number; y: number }>()
 const index = computed(() => entries(plugins.value))
 const input = computed(() => query.value || suggested.value)
@@ -87,20 +88,33 @@ async function refreshApps() {
 }
 async function refresh() {
   const revision = ++listRevision
-  try {
-    const [next, history] = await Promise.all([packages.list(), desktop.launcherState()])
-    if (revision !== listRevision) return
-    plugins.value = next
-    if (history.ok) state.value = history.data
-    else error.value = history.error
-  } catch (failure) { if (revision === listRevision) error.value = reason(failure) }
-  finally { if (revision === listRevision) loaded.value = true }
+  await Promise.all([
+    packages.list().then(next => {
+      if (revision === listRevision) plugins.value = next
+    }).catch(failure => {
+      if (revision === listRevision) error.value = reason(failure)
+    }).finally(() => {
+      if (revision === listRevision) loaded.value = true
+    }),
+    desktop.launcherState().then(history => {
+      if (revision !== listRevision) return
+      if (history.ok) state.value = history.data
+      else {
+        state.value.connected = false
+        error.value = history.error
+      }
+      historyLoaded.value = true
+    }),
+  ])
 }
-async function shown() {
+async function shown(refreshData = true) {
   const revision = ++generation
-  query.value = ''; suggested.value = ''; menu.value = undefined; selected.value = ''; error.value = ''
+  query.value = ''; suggested.value = ''; menu.value = undefined; selected.value = ''
   await nextTick(); search.value?.focus()
-  void refresh()
+  if (refreshData) {
+    error.value = ''
+    void refresh()
+  }
   void refreshApps()
   const result = await desktop.readClipboard()
   if (revision === generation && result.ok && result.data.length <= 1_048_576) suggested.value = result.data
@@ -172,8 +186,9 @@ function keydown(event: KeyboardEvent) {
 }
 onMounted(async () => {
   stops.push(desktop.onLauncherShown(() => void shown()), desktop.onChanged(() => void refresh()))
+  void refresh()
   await desktop.launcherReady()
-  void shown()
+  void shown(false)
 })
 onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(stop => stop()) })
 </script>
@@ -203,7 +218,8 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
             <span>{{ tile.label }}</span>
           </button>
         </div>
-        <p v-else class="quiet">{{ group.title === '已固定' ? '右键点击功能即可固定' : group.title === '最近使用' ? '暂无使用记录' : '暂无插件' }}</p>
+        <p v-else-if="(group.title === '最近使用' || group.title === '已固定') && (!historyLoaded || !loaded)" class="quiet">正在读取使用记录…</p>
+        <p v-else-if="loaded" class="quiet">{{ group.title === '已固定' ? '右键点击功能即可固定' : group.title === '最近使用' ? '暂无使用记录' : '暂无插件' }}</p>
       </section>
       <p v-if="query.trim() && appsLoading && !appTiles.length" class="quiet" role="status">正在读取本机应用…</p>
       <p v-if="query.trim() && appsError" class="quiet" role="status">{{ appsError }} <button class="text-button" @click="refreshApps">重试</button></p>

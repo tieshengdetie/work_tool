@@ -325,12 +325,15 @@ html.launcher-root, .launcher-body, .launcher-body #app { background: transparen
 .feature-row > div { flex: 1; }
 .settings-lines { max-width: 720px; }
 .settings-line input:not([type=checkbox]) { width: min(43%, 245px); }
+.settings-line select { width: min(43%, 245px); }
+.storage-directory span { min-width: 0; overflow-wrap: anywhere; }
 .manager .button.primary, .runtime-bar .button.primary { background: var(--wt-accent); border-color: var(--wt-accent); color: white; }
 .manager .button.secondary, .runtime-bar .button.secondary { background: var(--wt-surface); border-color: var(--wt-line); color: var(--wt-ink); }
 .manager .text-button, .runtime-bar .is-pinned { color: var(--wt-accent); }
 .runtime-shell { height: 100vh; display: flex; flex-direction: column; background: var(--wt-paper); }
 .runtime-bar { padding: 0 12px; min-height: 47px; position: relative; gap: 8px; }
-.runtime-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.runtime-title { flex: 1; min-width: 0; align-self: stretch; display: flex; align-items: center; gap: 8px; user-select: none; }
+.runtime-actions { display: flex; align-items: center; gap: 4px; }
 .runtime-menu { position: absolute; top: 43px; right: 11px; }
 .runtime-shell iframe { width: 100%; flex: 1; border: 0; min-height: 0; }
 .wt-dialog-backdrop { position: fixed; inset: 0; z-index: 10; display: grid; place-items: center; background: #1f2b2780; }

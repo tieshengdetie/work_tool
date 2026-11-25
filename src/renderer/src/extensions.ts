@@ -2,7 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 
 export type InputRule = { kind: 'json-container'; maxBytes: number } | { kind: 'text-prefix'; prefix: string; maxBytes: number }
 export interface Feature { id: string; name: string; aliases: string[]; input?: InputRule | null }
-export interface Manifest { id: string; name: string; version: string; description: string; category: string; permissions: string[]; features: Feature[]; externalDatabase: boolean }
+export interface Manifest { id: string; name: string; version: string; description: string; category: string; permissions: string[]; features: Feature[] }
 export interface Listing { manifest: Manifest; iconUrl: string; source: 'official' | 'local'; installed: boolean; enabled: boolean; catalogVersion: string | null; running: number }
 export interface Initialization { manifest: Manifest; iconUrl: string; feature: string; input: string | null; url: string; detached: boolean; pinned: boolean }
 export interface Entry { key: string; plugin: Listing; feature: Feature }

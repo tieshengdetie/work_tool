@@ -1,27 +1,24 @@
 #[path = "../../plugins/authenticator/native/host.rs"]
 mod authenticator_commands;
 mod commands;
-mod database;
-#[path = "../../plugins/sdk/native/database_config.rs"]
-mod database_config;
 mod floating;
 mod installed_apps;
 mod local;
 mod models;
-#[path = "../../plugins/sdk/native/mysql.rs"]
-mod mysql;
-mod query;
 #[path = "../../plugins/question-lookup/native/src/contract.rs"]
 #[allow(dead_code)]
 mod question_contract;
+use question_contract as contract;
+#[path = "../../plugins/question-lookup/native/src/endpoints.rs"]
+mod question_endpoints;
 #[path = "../../plugins/question-lookup/native/host.rs"]
 mod question_host;
 mod registry;
 mod runtime;
+mod shortcut_tap;
 mod windows;
 mod worker;
 
-use database::DatabaseManager;
 use local::LocalStore;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
@@ -29,7 +26,6 @@ use tokio::sync::Mutex;
 
 pub struct AppContext {
     local: Mutex<LocalStore>,
-    databases: Mutex<DatabaseManager>,
     mutation: Mutex<()>,
     quitting: AtomicBool,
 }
@@ -62,48 +58,17 @@ pub fn run() {
             let preferences = local.preferences();
             app.manage(AppContext {
                 local: Mutex::new(local),
-                databases: Mutex::new(DatabaseManager::default()),
                 mutation: Mutex::new(()),
                 quitting: AtomicBool::new(false),
             });
             windows::setup(app, &preferences)?;
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let context = handle.state::<AppContext>();
-                {
-                    let _guard = context.mutation.lock().await;
-                    let scopes = context.local.lock().await.stored_connections();
-                    for scope in scopes {
-                        if let Err(message) = commands::connect_saved(&context, &scope).await {
-                            if scope == "app" {
-                                let mut db = context.databases.lock().await;
-                                db.status.connected = false;
-                                db.status.message = message;
-                            }
-                        }
-                    }
-                }
-                changed(&handle);
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-                    let mut databases = context.databases.lock().await;
-                    let before = databases.status.connected;
-                    let _ = databases.check().await;
-                    let after = databases.status.connected;
-                    drop(databases);
-                    if before != after {
-                        changed(&handle);
-                    }
-                }
-            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             commands::app_state,
-            commands::test_database,
-            commands::save_database,
-            commands::remove_database,
-            commands::reconnect,
+            commands::question_endpoint_settings,
+            commands::save_question_endpoints,
+            commands::choose_storage_directory,
             commands::shared_state,
             commands::launcher_state,
             installed_apps::list_installed_apps,

@@ -1,11 +1,5 @@
-use crate::{
-    changed,
-    database::{connect, migrate},
-    models::*,
-    AppContext,
-};
+use crate::{changed, models::*, AppContext};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use tauri::{AppHandle, Manager, State, WebviewWindow};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
@@ -27,85 +21,6 @@ pub(crate) fn plugin_access(window: &WebviewWindow, id: &str) -> AppResult<()> {
         Err("不允许访问其他插件的数据".into())
     }
 }
-async fn app_uses_database(context: &AppContext) -> bool {
-    context.local.lock().await.has_connection("app")
-}
-fn connection_access(window: &WebviewWindow, scope: &str) -> AppResult<()> {
-    assert_scope(scope)?;
-    if window.label() == "main" {
-        return Ok(());
-    }
-    let id = scope
-        .strip_prefix("plugin:")
-        .ok_or("请通过管理中心配置默认数据库")?;
-    plugin_access(
-        window,
-        if scope == QueryEnvironment::Production.database_scope() {
-            QUESTION_PLUGIN_ID
-        } else {
-            id
-        },
-    )
-}
-#[tauri::command]
-pub async fn plugin_connection(
-    window: WebviewWindow,
-    context: State<'_, AppContext>,
-    id: String,
-    environment: Option<QueryEnvironment>,
-) -> AppResult<Value> {
-    plugin_access(&window, &id)?;
-    let scope = if id == QUESTION_PLUGIN_ID {
-        environment.unwrap_or_default().database_scope().to_owned()
-    } else {
-        format!("plugin:{id}")
-    };
-    let store = context.local.lock().await;
-    let profile = store.connection(&scope).ok().flatten().map(|c| c.profile());
-    let configured = store.has_connection(&scope);
-    drop(store);
-    let connected = context.databases.lock().await.pools.contains_key(&scope);
-    Ok(serde_json::json!({ "profile": profile, "configured": configured, "connected": connected }))
-}
-async fn resolved(
-    context: &AppContext,
-    scope: &str,
-    mut input: DatabaseInput,
-) -> AppResult<DatabaseInput> {
-    assert_scope(scope)?;
-    input.validate()?;
-    if input.password.is_none() {
-        input.password = context
-            .local
-            .lock()
-            .await
-            .connection(scope)?
-            .and_then(|old| old.password);
-    }
-    input.host = input.host.trim().into();
-    input.user = input.user.trim().into();
-    input.database = input.database.trim().into();
-    Ok(input)
-}
-pub async fn connect_saved(context: &AppContext, scope: &str) -> AppResult<()> {
-    let config = context.local.lock().await.connection(scope)?;
-    if let Some(config) = config {
-        let pool = connect(&config).await?;
-        if scope == "app" {
-            if let Err(error) = migrate(&pool, &config.database).await {
-                pool.close().await;
-                return Err(error);
-            }
-        }
-        context
-            .databases
-            .lock()
-            .await
-            .replace(scope.into(), pool)
-            .await;
-    }
-    Ok(())
-}
 #[tauri::command]
 pub async fn app_state(
     app: AppHandle,
@@ -114,29 +29,6 @@ pub async fn app_state(
 ) -> AppResult<AppState> {
     settings_only(&window)?;
     let store = context.local.lock().await;
-    let mut plugin_databases = BTreeMap::new();
-    // 损坏或不可解密的凭据不阻止设置页打开，仍可移除或重新输入。
-    for scope in store.stored_connections() {
-        if let (Some(id), Ok(Some(config))) =
-            (scope.strip_prefix("plugin:"), store.connection(&scope))
-        {
-            plugin_databases.insert(id.into(), config.profile());
-        }
-    }
-    let database = store
-        .connection("app")
-        .ok()
-        .flatten()
-        .map(|config| config.profile());
-    let preferences = store.preferences();
-    let has_connection = store.has_connection("app");
-    let stored_connections = store.stored_connections();
-    drop(store);
-    let mut status = context.databases.lock().await.status.clone();
-    if has_connection && database.is_none() {
-        status.message = "本机凭据无法解密，请移除旧配置后重新填写".into();
-        status.connected = false;
-    }
     Ok(AppState {
         version: app.package_info().version.to_string(),
         platform: if cfg!(target_os = "macos") {
@@ -147,89 +39,51 @@ pub async fn app_state(
             "linux"
         }
         .into(),
-        preferences,
-        database,
-        plugin_databases,
-        stored_connections,
-        status,
+        preferences: store.preferences(),
+        storage_directory: store.directory().to_string_lossy().into_owned(),
+        legacy_database: store.has_legacy_database(),
     })
 }
 #[tauri::command]
-pub async fn test_database(
+pub async fn question_endpoint_settings(
     window: WebviewWindow,
     context: State<'_, AppContext>,
-    scope: String,
-    input: DatabaseInput,
-) -> AppResult<String> {
-    connection_access(&window, &scope)?;
-    let config = resolved(&context, &scope, input).await?;
-    let pool = connect(&config).await?;
-    pool.close().await;
-    Ok("连接成功".into())
-}
-#[tauri::command]
-pub async fn save_database(
-    app: AppHandle,
-    window: WebviewWindow,
-    context: State<'_, AppContext>,
-    scope: String,
-    input: DatabaseInput,
-) -> AppResult<String> {
-    connection_access(&window, &scope)?;
-    let _guard = context.mutation.lock().await;
-    let config = resolved(&context, &scope, input).await?;
-    let pool = connect(&config).await?;
-    if scope == "app" {
-        if let Err(error) = migrate(&pool, &config.database).await {
-            pool.close().await;
-            return Err(error);
-        }
-    }
-    if let Err(error) = context.local.lock().await.save_connection(&scope, &config) {
-        pool.close().await;
-        return Err(error);
-    }
-    context
-        .databases
-        .lock()
-        .await
-        .replace(scope.clone(), pool)
-        .await;
-    changed(&app);
-    Ok(if scope == "app" {
-        "连接已启用，应用表结构已就绪"
-    } else {
-        "外部数据源已保存"
-    }
-    .into())
-}
-#[tauri::command]
-pub async fn remove_database(
-    app: AppHandle,
-    window: WebviewWindow,
-    context: State<'_, AppContext>,
-    scope: String,
-) -> AppResult<()> {
-    connection_access(&window, &scope)?;
-    assert_scope(&scope)?;
-    let _guard = context.mutation.lock().await;
-    context.local.lock().await.remove_connection(&scope)?;
-    context.databases.lock().await.remove(&scope).await;
-    changed(&app);
-    Ok(())
-}
-#[tauri::command]
-pub async fn reconnect(
-    app: AppHandle,
-    window: WebviewWindow,
-    context: State<'_, AppContext>,
-) -> AppResult<String> {
+    environment: QueryEnvironment,
+) -> AppResult<Value> {
     settings_only(&window)?;
+    crate::question_host::endpoint_settings(&context, environment).await
+}
+#[tauri::command]
+pub async fn save_question_endpoints(
+    window: WebviewWindow,
+    context: State<'_, AppContext>,
+    environment: QueryEnvironment,
+    input: crate::question_endpoints::QuestionEndpoints,
+) -> AppResult<()> {
+    settings_only(&window)?;
+    crate::question_host::save_endpoints(&context, environment, input).await
+}
+#[tauri::command]
+pub async fn choose_storage_directory(
+    app: AppHandle,
+    window: WebviewWindow,
+    context: State<'_, AppContext>,
+) -> AppResult<bool> {
+    settings_only(&window)?;
+    let current = context.local.lock().await.directory().to_owned();
+    let Some(folder) = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("选择 WorkTool 存储目录")
+        .set_directory(current)
+        .pick_folder()
+        .await
+    else {
+        return Ok(false);
+    };
     let _guard = context.mutation.lock().await;
-    connect_saved(&context, "app").await?;
-    context.databases.lock().await.check().await?;
+    context.local.lock().await.relocate(folder.path())?;
     changed(&app);
-    Ok("应用数据库已连接".into())
+    Ok(true)
 }
 #[tauri::command]
 pub async fn shared_state(
@@ -237,11 +91,7 @@ pub async fn shared_state(
     context: State<'_, AppContext>,
 ) -> AppResult<SharedState> {
     settings_only(&window)?;
-    if app_uses_database(&context).await {
-        context.databases.lock().await.shared().await
-    } else {
-        Ok(context.local.lock().await.shared())
-    }
+    Ok(context.local.lock().await.shared())
 }
 #[tauri::command]
 pub async fn launcher_state(
@@ -251,11 +101,7 @@ pub async fn launcher_state(
     if window.label() != "launcher" {
         return Err("不允许读取应用列表".into());
     }
-    let shared = if app_uses_database(&context).await {
-        context.databases.lock().await.shared().await?
-    } else {
-        context.local.lock().await.shared()
-    };
+    let shared = context.local.lock().await.shared();
     let mut recent = Vec::new();
     for item in shared.history {
         if !recent.contains(&item.plugin_id) {
@@ -293,11 +139,7 @@ pub async fn favorite(
     }) {
         return Err("功能入口不存在".into());
     }
-    if app_uses_database(&context).await {
-        context.databases.lock().await.favorite(&id, value).await?;
-    } else {
-        context.local.lock().await.favorite(&id, value)?;
-    }
+    context.local.lock().await.favorite(&id, value)?;
     changed(&app);
     Ok(())
 }
@@ -309,11 +151,7 @@ pub async fn record(
     id: String,
 ) -> AppResult<()> {
     plugin_access(&window, id.split('/').next().unwrap_or_default())?;
-    if app_uses_database(&context).await {
-        context.databases.lock().await.record(&id).await?;
-    } else {
-        context.local.lock().await.record(&id)?;
-    }
+    context.local.lock().await.record(&id)?;
     changed(&app);
     Ok(())
 }
@@ -326,11 +164,7 @@ pub async fn plugin_get(
 ) -> AppResult<Value> {
     plugin_access(&window, &id)?;
     validate_storage_key(&key)?;
-    if app_uses_database(&context).await {
-        context.databases.lock().await.get(&id, &key).await
-    } else {
-        Ok(context.local.lock().await.plugin_get(&id, &key))
-    }
+    Ok(context.local.lock().await.plugin_get(&id, &key))
 }
 #[tauri::command]
 pub async fn plugin_set(
@@ -347,28 +181,9 @@ pub async fn plugin_set(
         return Err("单条插件数据不能超过 1 兆字节".into());
     }
     let _guard = context.mutation.lock().await;
-    if app_uses_database(&context).await {
-        context.databases.lock().await.set(&id, &key, value).await?;
-    } else {
-        context.local.lock().await.plugin_set(&id, &key, value)?;
-    }
+    context.local.lock().await.plugin_set(&id, &key, value)?;
     changed(&app);
     Ok(())
-}
-#[tauri::command]
-pub async fn plugin_query(
-    window: WebviewWindow,
-    context: State<'_, AppContext>,
-    id: String,
-    sql: String,
-) -> AppResult<Vec<Value>> {
-    plugin_access(&window, &id)?;
-    context
-        .databases
-        .lock()
-        .await
-        .external_query(&id, &sql)
-        .await
 }
 #[tauri::command]
 pub async fn read_clipboard(app: AppHandle, window: WebviewWindow) -> AppResult<String> {
@@ -399,6 +214,8 @@ pub async fn save_preferences(
     // Retry registration when the saved shortcut failed to register at startup.
     let register_next = !app.global_shortcut().is_registered(next_shortcut);
     value.position = old.position.clone();
+    let tap = app.state::<crate::shortcut_tap::ShortcutTap>();
+    tap.prepare(&app, value.double_tap_key, true)?;
     if register_next {
         crate::windows::register_shortcut(&app, &value.shortcut)?;
     }
@@ -411,6 +228,7 @@ pub async fn save_preferences(
     if let Some(old_shortcut) = old_shortcut.filter(|old| *old != next_shortcut) {
         let _ = app.global_shortcut().unregister(old_shortcut);
     }
+    tap.set(value.double_tap_key);
     crate::windows::set_floating(&app, &value).map_err(|_| "无法更新悬浮按钮")?;
     changed(&app);
     Ok(())

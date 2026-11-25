@@ -9,10 +9,10 @@ pub enum QueryEnvironment {
     Production,
 }
 impl QueryEnvironment {
-    pub fn database_scope(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::Test => "plugin:question-lookup",
-            Self::Production => "plugin:question-lookup:production",
+            Self::Test => "test",
+            Self::Production => "production",
         }
     }
 }
