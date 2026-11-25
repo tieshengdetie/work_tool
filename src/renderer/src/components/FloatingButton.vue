@@ -14,5 +14,10 @@ function endDrag(event: PointerEvent): void {
 async function toggle(): Promise<void> { await dragPromise; await desktop.togglePanel() }
 </script>
 <template>
-  <div class="floating-shell"><button class="floating-button" aria-label="打开应用列表，按住拖动" title="应用列表 · 点击打开，拖动贴边" @pointerdown="startDrag" @pointerup="endDrag" @pointercancel="endDrag" @click="toggle"><span class="brand-mark"><i></i><i></i><i></i></span></button></div>
+  <div class="floating-shell">
+    <button class="floating-button" aria-label="打开应用列表，按住拖动" title="应用列表 · 点击打开，拖动贴边"
+      @pointerdown="startDrag" @pointerup="endDrag" @pointercancel="endDrag" @click="toggle">
+      <img src="/worktool.png" alt="" draggable="false" />
+    </button>
+  </div>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { AppWindow, Blocks, Command, Search, Settings2, X } from '@lucide/vue'
+import { AppWindow, Blocks, Search, Settings2, X } from '@lucide/vue'
 import type { LauncherState } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
 import { entries, inputMatches, keywordMatch, packages, reason, type Entry, type Listing } from '../extensions'
@@ -196,7 +196,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
 <template>
   <main class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @click.self="menu = undefined">
     <header class="launch-search" @click="menu = undefined">
-      <span class="wt-symbol" aria-hidden="true"><Command :size="22" /></span>
+      <img class="wt-symbol" src="/worktool.png" alt="" />
       <Search :size="19" class="muted" />
       <input ref="search" v-model="query" aria-label="搜索功能或本机应用" placeholder="搜索功能、本机应用或粘贴内容" autocomplete="off" spellcheck="false" @input="edited" />
       <button v-if="query || contentMatches.length" class="icon-button" title="清除内容" aria-label="清除内容" @click="query = ''; edited(); search?.focus()"><X :size="17" /></button>

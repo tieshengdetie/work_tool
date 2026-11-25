@@ -5,7 +5,7 @@
 body { color: var(--wt-ink); background: var(--wt-paper); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--wt-accent); outline-offset: 2px; }
 html.launcher-root, .launcher-body, .launcher-body #app { background: transparent !important; overflow: hidden; }
-.wt-symbol { display: inline-grid; place-items: center; width: 35px; height: 35px; border-radius: 9px; color: #f7f5ec; background: #29473d; flex: none; }
+.wt-symbol { display: block; width: 35px; height: 35px; flex: none; }
 .muted, .quiet { color: var(--wt-muted); }
 .quiet { padding: 9px 0; font-size: 13px; }
 .status-error { color: #9d352e; }
@@ -32,7 +32,7 @@ html.launcher-root, .launcher-body, .launcher-body #app { background: transparen
 .manager { display: flex; flex-direction: column; height: 100vh; overflow: hidden; }
 .manager-bar, .runtime-bar { display: flex; align-items: center; gap: 14px; min-height: 53px; padding: 0 19px; border-bottom: 1px solid var(--wt-line); background: var(--wt-surface); }
 .manager-brand { display: flex; gap: 9px; align-items: center; }
-.manager-brand .wt-symbol { width: 28px; height: 28px; border-radius: 7px; }
+.manager-brand .wt-symbol { width: 28px; height: 28px; }
 .manager-bar nav { display: flex; gap: 4px; margin-left: 20px; }
 .manager-bar nav button, .settings-side > button { display: flex; align-items: center; gap: 7px; padding: 7px 10px; border-radius: 5px; }
 .manager-bar nav button:hover, .manager-bar nav button[aria-current], .settings-side button.selected, .installed-link.selected { background: var(--wt-soft); color: var(--wt-accent); }
