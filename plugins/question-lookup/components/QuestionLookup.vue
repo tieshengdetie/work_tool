@@ -111,14 +111,15 @@ async function lookupClipboard(): Promise<void> {
 }
 function mergeLookup(target: QuestionQueryTarget, result: Lookup): void {
   const previous = lookup.value
+  const sameQuestion = previous?.questionId === result.questionId
+  const sameScan = sameQuestion && previous?.scanReqId === result.scanReqId
   lookup.value = {
-    questionId: result.questionId,
-    scanReqId: result.scanReqId || previous?.scanReqId || null,
-    processed: target === 'judge' ? previous?.processed ?? [] : result.processed,
-    judge: target === 'processed' ? previous?.judge ?? [] : result.judge,
+    ...result,
+    processed: target === 'judge' && sameQuestion ? previous.processed : result.processed,
+    judge: target === 'processed' && sameScan ? previous.judge : result.judge,
   }
-  if (target !== 'judge') showProcessed.value = true
-  if (target !== 'processed') showJudge.value = true
+  showProcessed.value = target !== 'judge' || (sameQuestion && showProcessed.value)
+  showJudge.value = target !== 'processed' || (sameScan && showJudge.value)
   expanded.value = {}
 }
 async function query(target: QuestionQueryTarget): Promise<boolean> {
@@ -308,11 +309,23 @@ onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
     </nav>
     <div v-show="activeTab === 'questions'" id="question-query-panel" role="tabpanel" aria-labelledby="question-query-tab">
     <div class="plugin-notice"><Search :size="16" /><p>支持 question_id=…、scan_req_id=… 这样的 JSON、日志或链接文本。只有 question_id 时只查询 processed_data。</p></div>
-    <section class="settings-card lookup-input-card">
+    <form class="settings-card lookup-input-card" @submit.prevent="query(scanReqId.trim() ? 'both' : 'processed')">
       <div class="section-title"><div><h2>查询条件</h2><p>也可以手动填写编号。</p></div><span class="pill">只读查询</span></div>
-      <div class="form-grid"><label class="field"><span>question_id <b>*</b></span><input v-model="questionId" inputmode="numeric" placeholder="例如 409185873957146" @keyup.enter="query('processed')" /></label><label class="field"><span>scan_req_id</span><input v-model="scanReqId" inputmode="numeric" placeholder="可选，例如 411517018933147" @keyup.enter="query('judge')" /></label></div>
-      <div class="form-actions"><button class="button primary" :disabled="!!busy || !questionId" @click="query('processed')"><LoaderCircle v-if="busy === 'processed'" :size="15" class="spin" /><Search v-else :size="15" />查询处理数据</button><button class="button primary" :disabled="!!busy || !questionId || !scanReqId" @click="query('judge')"><LoaderCircle v-if="busy === 'judge'" :size="15" class="spin" /><Search v-else :size="15" />查询判题结果</button><button class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />重新读取剪贴板</button></div>
-    </section>
+      <div class="form-grid"><label class="field"><span>question_id <b>*</b></span><input v-model.trim="questionId" inputmode="numeric" placeholder="例如 409185873957146" /></label><label class="field"><span>scan_req_id</span><input v-model.trim="scanReqId" inputmode="numeric" placeholder="可选，例如 411517018933147" /></label></div>
+      <div class="form-actions">
+        <button type="submit" class="button primary" :disabled="!!busy || !questionId">
+          <LoaderCircle v-if="busy === (scanReqId ? 'both' : 'processed')" :size="15" class="spin" /><Search v-else :size="15" />
+          {{ scanReqId ? '查询全部' : '查询处理数据' }}
+        </button>
+        <button v-if="scanReqId" type="button" class="button secondary" :disabled="!!busy || !questionId" @click="query('processed')">
+          <LoaderCircle v-if="busy === 'processed'" :size="15" class="spin" /><Search v-else :size="15" />只查处理数据
+        </button>
+        <button type="button" class="button secondary" :disabled="!!busy || !questionId || !scanReqId" @click="query('judge')">
+          <LoaderCircle v-if="busy === 'judge'" :size="15" class="spin" /><Search v-else :size="15" />查询判题结果
+        </button>
+        <button type="button" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />重新读取剪贴板</button>
+      </div>
+    </form>
     <div v-if="error" class="inline-message error" role="alert"><AlertCircle :size="16" />{{ error }}</div>
     <div v-if="notice" class="inline-message" role="status"><Clipboard :size="16" />{{ notice }}</div>
     <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />手动重批</button><span>也可点击记录旁的「重新批改」，请求当前环境的重批接口。</span></div>
@@ -342,6 +355,7 @@ onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
 .question-page { width: 100%; max-width: none; }
 .question-page .settings-card, .question-page .plugin-notice { max-width: none; }
 .lookup-input-card { padding-bottom: 20px; }
+.lookup-input-card .form-actions { flex-wrap: wrap; }
 .lookup-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 5px 0 12px; color: #6d7180; font-size: 13px; }
 .result-card { overflow: hidden; }
 .lookup-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #e5e6eb; border-radius: 6px; background: #fafafd; }

@@ -65,7 +65,7 @@ function key(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (confirmClose.value) confirmClose.value = false
   else if (menu.value) menu.value = false
-  else if (!runtime.value?.detached) void action('back')
+  else if (runtime.value) void action('back')
 }
 onMounted(async () => {
   window.addEventListener('message', connect)
@@ -90,7 +90,7 @@ onUnmounted(() => { window.removeEventListener('message', connect); port?.close(
 <template>
   <main class="runtime-shell" @keydown="key">
     <header class="runtime-bar">
-      <button v-if="!runtime?.detached" class="icon-button" title="返回启动器" aria-label="返回启动器" @click="action('back')"><ArrowLeft :size="18" /></button>
+      <button class="icon-button" title="返回启动器" aria-label="返回启动器" :disabled="!runtime" @click="action('back')"><ArrowLeft :size="18" /></button>
       <div class="runtime-title" :title="runtime?.detached ? '双击最大化或还原' : '双击分离并最大化'" @dblclick="action('toggle-maximize')">
         <img v-if="runtime" :src="runtime.iconUrl" width="29" height="29" alt="" draggable="false" />
         <strong>{{ runtime?.manifest.name ?? 'WorkTool' }}</strong>

@@ -323,7 +323,7 @@ pub async fn runtime_window(
             }
             Ok(())
         }
-        "back" if !detached => {
+        "back" => {
             window.hide().map_err(|e| e.to_string())?;
             windows::show_launcher(&app);
             Ok(())
