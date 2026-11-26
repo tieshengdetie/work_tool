@@ -198,12 +198,18 @@ pub async fn save_preferences(
     let mut local = context.local.lock().await;
     let old = local.preferences();
     let next_shortcut = crate::windows::parse_shortcut(&value.shortcut)?;
+    if crate::clipboard::conflicts_with_launcher(&app, next_shortcut) {
+        return Err("组合键与剪贴板快捷键冲突".into());
+    }
     let old_shortcut = crate::windows::parse_shortcut(&old.shortcut).ok();
     // Compare parsed combinations, not aliases such as CommandOrControl and Control.
     // Retry registration when the saved shortcut failed to register at startup.
     let register_next = !app.global_shortcut().is_registered(next_shortcut);
     value.position = old.position.clone();
     let tap = app.state::<crate::shortcut_tap::ShortcutTap>();
+    if crate::clipboard::conflicts_with_double_tap(&app, value.double_tap_key) {
+        return Err("该双击按键已用于唤起剪贴板，请选择其他按键".into());
+    }
     tap.prepare(&app, value.double_tap_key, true)?;
     if register_next {
         crate::windows::register_shortcut(&app, &value.shortcut)?;
@@ -217,7 +223,7 @@ pub async fn save_preferences(
     if let Some(old_shortcut) = old_shortcut.filter(|old| *old != next_shortcut) {
         let _ = app.global_shortcut().unregister(old_shortcut);
     }
-    tap.set(value.double_tap_key);
+    tap.set_launcher(value.double_tap_key);
     crate::windows::set_floating(&app, &value).map_err(|_| "无法更新悬浮按钮")?;
     changed(&app);
     Ok(())

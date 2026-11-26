@@ -12,9 +12,48 @@ pub enum TapKey {
     Meta,
 }
 
+#[derive(Clone, Copy)]
+pub enum TapDestination {
+    Launcher,
+    Clipboard,
+}
+
+#[derive(Default)]
+pub struct Bindings {
+    launcher: Option<TapKey>,
+    clipboard: Option<TapKey>,
+}
+
+impl Bindings {
+    fn destination(&self, key: TapKey) -> Option<TapDestination> {
+        if self.launcher == Some(key) {
+            Some(TapDestination::Launcher)
+        } else if self.clipboard == Some(key) {
+            Some(TapDestination::Clipboard)
+        } else {
+            None
+        }
+    }
+
+    #[cfg(any(target_os = "macos", windows, test))]
+    fn update(
+        &self,
+        gesture: &mut gesture::DoubleTap,
+        event: Option<(TapKey, u16, bool)>,
+        now: std::time::Instant,
+    ) -> Option<TapDestination> {
+        let key = event.map(|(key, _, _)| key);
+        let destination = key.and_then(|key| self.destination(key));
+        gesture
+            .update(destination.and(key), event, now)
+            .then_some(destination)
+            .flatten()
+    }
+}
+
 #[derive(Default)]
 pub struct ShortcutTap {
-    key: Arc<Mutex<Option<TapKey>>>,
+    bindings: Arc<Mutex<Bindings>>,
     started: Mutex<bool>,
 }
 
@@ -30,14 +69,30 @@ impl ShortcutTap {
         }
         let mut started = self.started.lock().unwrap();
         if !*started {
-            platform::start(app.clone(), Arc::clone(&self.key), interactive)?;
+            platform::start(app.clone(), Arc::clone(&self.bindings), interactive)?;
             *started = true;
         }
         Ok(())
     }
 
-    pub fn set(&self, key: Option<TapKey>) {
-        *self.key.lock().unwrap() = key;
+    pub fn set_launcher(&self, key: Option<TapKey>) {
+        self.bindings.lock().unwrap().launcher = key;
+    }
+
+    pub fn set_clipboard(&self, key: Option<TapKey>) {
+        self.bindings.lock().unwrap().clipboard = key;
+    }
+
+    pub fn launcher_key(&self) -> Option<TapKey> {
+        self.bindings.lock().unwrap().launcher
+    }
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn dispatch(app: &AppHandle, destination: TapDestination) {
+    match destination {
+        TapDestination::Launcher => crate::windows::show_launcher_from_double_tap(app),
+        TapDestination::Clipboard => crate::clipboard::dispatch_double_tap(app, None),
     }
 }
 
@@ -150,6 +205,40 @@ mod gesture {
                 ));
             }
         }
+
+        #[test]
+        fn routes_launcher_and_clipboard_gestures_independently() {
+            use super::super::{Bindings, TapDestination};
+            let bindings = Bindings {
+                launcher: Some(TapKey::Alt),
+                clipboard: Some(TapKey::Control),
+            };
+            let mut gesture = DoubleTap::default();
+            let start = Instant::now();
+            let mut update = |offset, key, down| {
+                bindings.update(
+                    &mut gesture,
+                    Some((key, 1, down)),
+                    start + Duration::from_millis(offset),
+                )
+            };
+            assert!(update(0, TapKey::Control, true).is_none());
+            assert!(update(20, TapKey::Control, false).is_none());
+            assert!(update(40, TapKey::Alt, true).is_none());
+            assert!(update(60, TapKey::Alt, false).is_none());
+            assert!(update(80, TapKey::Alt, true).is_none());
+            assert!(matches!(
+                update(100, TapKey::Alt, false),
+                Some(TapDestination::Launcher)
+            ));
+            assert!(update(120, TapKey::Control, true).is_none());
+            assert!(update(140, TapKey::Control, false).is_none());
+            assert!(update(160, TapKey::Control, true).is_none());
+            assert!(matches!(
+                update(180, TapKey::Control, false),
+                Some(TapDestination::Clipboard)
+            ));
+        }
     }
 }
 
@@ -174,7 +263,7 @@ mod platform {
 
     pub fn start(
         app: AppHandle,
-        key: Arc<Mutex<Option<TapKey>>>,
+        bindings: Arc<Mutex<Bindings>>,
         interactive: bool,
     ) -> AppResult<()> {
         if !unsafe { CGPreflightListenEventAccess() }
@@ -196,7 +285,6 @@ mod platform {
                     CGEventTapOptions::ListenOnly,
                     vec![CGEventType::FlagsChanged, CGEventType::KeyDown],
                     move |_, kind, event| {
-                        let selected = *key.lock().unwrap();
                         let key_event = if matches!(kind, CGEventType::FlagsChanged) {
                             modifier(
                                 event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE)
@@ -206,12 +294,13 @@ mod platform {
                         } else {
                             None
                         };
-                        if gesture
-                            .lock()
-                            .unwrap()
-                            .update(selected, key_event, Instant::now())
-                        {
-                            crate::windows::show_launcher_from_double_tap(&app);
+                        let destination = bindings.lock().unwrap().update(
+                            &mut gesture.lock().unwrap(),
+                            key_event,
+                            Instant::now(),
+                        );
+                        if let Some(destination) = destination {
+                            dispatch(&app, destination);
                         }
                         CallbackResult::Keep
                     },
@@ -281,7 +370,7 @@ mod platform {
     };
 
     thread_local! {
-        static CONTEXT: RefCell<Option<(AppHandle, Arc<Mutex<Option<TapKey>>>, DoubleTap)>> =
+        static CONTEXT: RefCell<Option<(AppHandle, Arc<Mutex<Bindings>>, DoubleTap)>> =
             const { RefCell::new(None) };
     }
 
@@ -296,12 +385,13 @@ mod platform {
         (VK_RWIN.0, TapKey::Meta),
     ];
 
-    pub fn start(app: AppHandle, key: Arc<Mutex<Option<TapKey>>>, _: bool) -> AppResult<()> {
+    pub fn start(app: AppHandle, bindings: Arc<Mutex<Bindings>>, _: bool) -> AppResult<()> {
         let (ready, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("worktool-double-tap".into())
             .spawn(move || {
-                CONTEXT.with(|slot| *slot.borrow_mut() = Some((app, key, DoubleTap::default())));
+                CONTEXT
+                    .with(|slot| *slot.borrow_mut() = Some((app, bindings, DoubleTap::default())));
                 let Ok(module) = (unsafe { GetModuleHandleW(windows::core::PCWSTR::null()) })
                 else {
                     return;
@@ -333,8 +423,7 @@ mod platform {
             let event = unsafe { &*(data.0 as *const KBDLLHOOKSTRUCT) };
             if event.flags.0 & LLKHF_INJECTED.0 == 0 {
                 CONTEXT.with(|slot| {
-                    if let Some((app, selected, gesture)) = slot.borrow_mut().as_mut() {
-                        let selected = *selected.lock().unwrap();
+                    if let Some((app, bindings, gesture)) = slot.borrow_mut().as_mut() {
                         let vk = event.vkCode as u16;
                         let down = matches!(message.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
                         let event = MODIFIERS
@@ -346,8 +435,13 @@ mod platform {
                                 })
                             })
                             .map(|(_, key)| (*key, vk, down));
-                        if gesture.update(selected, event, Instant::now()) {
-                            crate::windows::show_launcher_from_double_tap(app);
+                        let destination =
+                            bindings
+                                .lock()
+                                .unwrap()
+                                .update(gesture, event, Instant::now());
+                        if let Some(destination) = destination {
+                            dispatch(app, destination);
                         }
                     }
                 });
@@ -360,7 +454,7 @@ mod platform {
 #[cfg(not(any(target_os = "macos", windows)))]
 mod platform {
     use super::*;
-    pub fn start(_: AppHandle, _: Arc<Mutex<Option<TapKey>>>, _: bool) -> AppResult<()> {
+    pub fn start(_: AppHandle, _: Arc<Mutex<Bindings>>, _: bool) -> AppResult<()> {
         Err("当前系统暂不支持双击修饰键".into())
     }
 }

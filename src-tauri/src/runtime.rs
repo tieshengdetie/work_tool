@@ -13,10 +13,22 @@ use std::{
 };
 use tauri::{
     http::{Request, Response},
-    AppHandle, Manager, State, UriSchemeContext, WebviewWindow,
+    AppHandle, Emitter, Manager, State, UriSchemeContext, WebviewWindow,
 };
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tokio::sync::oneshot;
+
+pub fn is_floating_clipboard(app: &AppHandle, label: &str) -> bool {
+    app.state::<Runtimes>().instances.lock().unwrap().get(label).is_some_and(|item| {
+        item.floating_clipboard
+    })
+}
+
+pub fn accepts_workspace_paste(runtimes: &Runtimes, label: &str) -> bool {
+    runtimes.instances.lock().unwrap().get(label).is_some_and(|item| {
+        item.package.official && item.package.manifest.id != crate::clipboard::ID
+    })
+}
 
 struct Instance {
     package: Arc<Package>,
@@ -25,6 +37,7 @@ struct Instance {
     token: String,
     detached: bool,
     pinned: bool,
+    floating_clipboard: bool,
     dirty: bool,
     from_input: bool,
     shell_ready: Option<oneshot::Sender<()>>,
@@ -65,6 +78,7 @@ pub async fn launch(
     feature: Option<String>,
     input: Option<String>,
     detached: bool,
+    target: Option<crate::clipboard::PasteTarget>,
 ) -> AppResult<()> {
     let runtimes = app.state::<Runtimes>();
     let _lifecycle = runtimes.lifecycle.lock().await;
@@ -81,6 +95,9 @@ pub async fn launch(
             .ok_or("功能入口不存在")?,
         None => &package.manifest.features[0],
     };
+    let is_clipboard = id == crate::clipboard::ID;
+    let floating_clipboard = is_clipboard && feature.id == crate::clipboard::FLOAT;
+    let detached = detached || floating_clipboard;
     if let Some(text) = &input {
         if !feature
             .input
@@ -99,7 +116,7 @@ pub async fn launch(
             .iter()
             .find(|(_, instance)| {
                 Arc::ptr_eq(&instance.package, &package)
-                    && instance.feature == feature.id
+                    && (is_clipboard || instance.feature == feature.id)
                     && !instance.from_input
             })
             .map(|(label, _)| label.clone())
@@ -107,14 +124,19 @@ pub async fn launch(
         None
     };
     if let Some(window) = previous.and_then(|label| app.get_webview_window(&label)) {
-        if detached {
+        if is_clipboard {
+            crate::clipboard::bind_target(&window, target);
+            if is_floating_clipboard(app, window.label()) != floating_clipboard {
+                let _ = window.unmaximize();
+                clipboard_window_mode(&window, &runtimes, floating_clipboard, detached)
+                    .map_err(|error| error.to_string())?;
+            } else if detached && !floating_clipboard {
+                configure_detach(&window, &runtimes)?;
+            }
+        } else if detached {
             configure_detach(&window, &runtimes)?;
         }
-        let _ = window.unminimize();
-        window
-            .show()
-            .and_then(|_| window.set_focus())
-            .map_err(|e| e.to_string())?;
+        show_workspace(&window, floating_clipboard).await?;
         let _ = commands::record(app.clone(), window, app.state(), key).await;
         return Ok(());
     }
@@ -124,18 +146,19 @@ pub async fn launch(
         .map(char::from)
         .collect();
     let label = format!("plugin-{token}");
-    let title = format!("{} · WorkTool", package.manifest.name);
+    let title = format!("{} · WorkTool", if floating_clipboard { &feature.name } else { &package.manifest.name });
     let (shell_ready, shell_rendered) = oneshot::channel();
     runtimes.instances.lock().unwrap().insert(
         label.clone(),
         Instance {
-            feature: feature.id.clone(),
+            feature: if is_clipboard { crate::clipboard::MAIN.to_owned() } else { feature.id.clone() },
             package,
             from_input: input.is_some(),
             input,
             token,
             detached,
-            pinned: false,
+            pinned: floating_clipboard,
+            floating_clipboard,
             dirty: false,
             shell_ready: Some(shell_ready),
         },
@@ -148,11 +171,14 @@ pub async fn launch(
             let _ = window.destroy();
             return Err(error);
         }
-        let setup = window
-            .set_title(&title)
-            .and_then(|_| window.set_decorations(detached))
-            .and_then(|_| window.set_skip_taskbar(!detached))
-            .and_then(|_| window.center());
+        let setup = if is_clipboard {
+            clipboard_window_mode(&window, &runtimes, floating_clipboard, detached)
+        } else {
+            window.set_title(&title)
+                .and_then(|_| window.set_decorations(detached))
+                .and_then(|_| window.set_skip_taskbar(!detached))
+                .and_then(|_| window.center())
+        };
         if let Err(error) = setup {
             let _ = window.destroy();
             return Err(error.to_string());
@@ -166,15 +192,13 @@ pub async fn launch(
             return Err(error);
         }
     };
+    if is_clipboard { crate::clipboard::bind_target(&window, target); }
     let show = async {
         tokio::time::timeout(std::time::Duration::from_secs(8), shell_rendered)
             .await
             .map_err(|_| "插件窗口加载超时，请重试")?
             .map_err(|_| "插件窗口已关闭")?;
-        window
-            .show()
-            .and_then(|_| window.set_focus())
-            .map_err(|e| e.to_string())
+        show_workspace(&window, floating_clipboard).await
     };
     if let Err(error) = show.await {
         runtimes.instances.lock().unwrap().remove(&label);
@@ -186,6 +210,78 @@ pub async fn launch(
         .is_err()
     {
         changed(app);
+    }
+    Ok(())
+}
+
+fn clipboard_window_mode(window: &WebviewWindow, runtimes: &Runtimes, floating: bool, detached: bool) -> tauri::Result<()> {
+    window.set_title(if floating { "悬浮剪贴板 · WorkTool" } else { "剪贴板 · WorkTool" })?;
+    window.set_decorations(detached)?;
+    window.set_skip_taskbar(!detached || floating)?;
+    window.set_always_on_top(floating)?;
+    if let Some(item) = runtimes.instances.lock().unwrap().get_mut(window.label()) {
+        item.floating_clipboard = floating;
+        item.detached = detached;
+        item.pinned = floating;
+    }
+    if floating {
+        window.set_min_size(Some(tauri::LogicalSize::new(340.0, 400.0)))?;
+    } else {
+        window.set_min_size(Some(tauri::LogicalSize::new(480.0, 400.0)))?;
+        window.set_size(tauri::LogicalSize::new(850.0, 605.0))?;
+        window.center()?;
+    }
+    let _ = window.emit("runtime:clipboard-mode", json!({ "detached": detached, "pinned": floating }));
+    Ok(())
+}
+
+async fn show_workspace(window: &WebviewWindow, floating_clipboard: bool) -> AppResult<()> {
+    if !floating_clipboard {
+        let _ = window.unminimize();
+        return window.show().and_then(|_| window.set_focus()).map_err(|error| error.to_string());
+    }
+    let (sender, receiver) = oneshot::channel();
+    let floating = window.clone();
+    window.run_on_main_thread(move || {
+        let _ = sender.send(show_floating_clipboard(&floating));
+    }).map_err(|error| error.to_string())?;
+    receiver.await.map_err(|_| "无法显示悬浮剪贴板")?.map_err(|error| error.to_string())
+}
+
+fn show_floating_clipboard(window: &WebviewWindow) -> tauri::Result<()> {
+    let app = window.app_handle();
+    let worktool_focused = app.webview_windows().values()
+        .any(|item| item.is_focused().unwrap_or(false));
+    window.unminimize()?;
+    window.unmaximize()?;
+    crate::clipboard::position_floating(window)?;
+    window.set_always_on_top(true)?;
+    if worktool_focused {
+        window.show()?;
+        window.set_focus()?;
+    } else {
+        window.set_focusable(false)?;
+        let shown = window.show();
+        let focusable = window.set_focusable(true);
+        shown.and(focusable)?;
+    }
+    #[cfg(windows)]
+    {
+        use ::windows::Win32::UI::WindowsAndMessaging::{
+            SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+        };
+        // Setting an already topmost window to topmost again through Tao leaves its z-order intact.
+        unsafe {
+            SetWindowPos(window.hwnd()?, Some(HWND_TOPMOST), 0, 0, 0, 0,
+                SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)
+        }.map_err(std::io::Error::other)?;
+    }
+    let runtimes = app.state::<Runtimes>();
+    if let Some(item) = runtimes.instances.lock().unwrap().get_mut(window.label()) {
+        if !item.pinned {
+            item.pinned = true;
+            let _ = window.emit("runtime:clipboard-mode", json!({ "detached": item.detached, "pinned": true }));
+        }
     }
     Ok(())
 }
@@ -376,6 +472,11 @@ pub fn protocol(
                 .replace("\r\n", "\n")
                 .replace('\r', "\n");
             let script = escape_html_end(&script, "script");
+            let script = if package.official && package.manifest.id != crate::clipboard::ID {
+                format!("{}\n{script}", include_str!("workspace-double-tap.js"))
+            } else {
+                script
+            };
             let style = escape_html_end(std::str::from_utf8(&package.style).unwrap(), "style");
             let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
             let images = if package.manifest.permissions.contains("images.remote") {
@@ -543,6 +644,18 @@ pub async fn runtime_request(
                 .await
         }
         "workspace.activity" => Ok(json!(windows::window_activity(window))),
+        "workspace.clipboard-tap" => {
+            if package.official && package.manifest.id != crate::clipboard::ID
+                && window.is_focused().unwrap_or(false)
+            {
+                crate::clipboard::dispatch_double_tap(&app, Some((arg(&args, "key")?, window)));
+            }
+            Ok(Value::Null)
+        }
+        "workspace.clipboard-paste-result" => {
+            crate::clipboard::finish_workspace_paste(&app, window.label(), arg(&args, "id")?, arg(&args, "applied")?);
+            Ok(Value::Null)
+        }
         "workspace.dirty" => {
             let mut instances = runtimes.instances.lock().unwrap();
             instances
@@ -568,6 +681,13 @@ async fn native(
     args: Value,
 ) -> AppResult<Value> {
     match operation {
+        operation if operation.starts_with("native.clipboard.") => {
+            if !package.official || package.manifest.id != crate::clipboard::ID {
+                return Err("当前插件无权访问剪贴板历史".into());
+            }
+            require(package, "native.clipboard")?;
+            crate::clipboard::request(&app, window, &operation["native.clipboard.".len()..], args).await
+        }
         operation if operation.starts_with("native.authenticator_") => {
             require(package, "native.authenticator")?;
             if package.manifest.id != "authenticator" {

@@ -13,10 +13,13 @@ use tauri::{
     image::Image,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, WebviewUrl, WebviewWindow,
-    WebviewWindowBuilder,
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+const LAUNCHER_WIDTH: f64 = 808.0;
+const LAUNCHER_HEIGHT: f64 = 468.0;
 
 struct DragSession {
     id: u64,
@@ -58,14 +61,14 @@ pub(crate) fn build(
         if floating {
             64.0
         } else if launcher {
-            796.0
+            LAUNCHER_WIDTH
         } else {
             1080.0
         },
         if floating {
             64.0
         } else if launcher {
-            416.0
+            LAUNCHER_HEIGHT
         } else {
             740.0
         },
@@ -74,14 +77,14 @@ pub(crate) fn build(
         if floating {
             64.0
         } else if launcher {
-            480.0
+            0.0
         } else {
             820.0
         },
         if floating {
             64.0
         } else if launcher {
-            320.0
+            0.0
         } else {
             580.0
         },
@@ -92,7 +95,7 @@ pub(crate) fn build(
     .skip_taskbar(floating || launcher)
     .resizable(!floating && !launcher)
     .maximizable(!floating && !launcher)
-    .shadow(!floating)
+    .shadow(!floating && !launcher)
     .focused(!floating && !launcher)
     .visible(false)
     .visible_on_all_workspaces(floating)
@@ -115,6 +118,7 @@ pub fn show_panel(app: &AppHandle, page: Option<&str>) {
         let created = existing.is_none();
         let query = match page.as_deref() {
             Some("settings") => "view=panel&page=settings".into(),
+            Some("clipboard-settings") => "view=panel&page=settings&tab=clipboard".into(),
             Some(page)
                 if page
                     .strip_prefix("plugin:")
@@ -141,14 +145,56 @@ pub fn show_panel(app: &AppHandle, page: Option<&str>) {
 }
 pub fn show_launcher(app: &AppHandle) {
     let handle = app.clone();
-    let _ = app.run_on_main_thread(move || show_launcher_now(&handle));
+    let _ = app.run_on_main_thread(move || show_launcher_now(&handle, false));
 }
 pub fn show_launcher_from_double_tap(app: &AppHandle) {
-    if !app.state::<WindowState>().shortcut_recording.load(Ordering::Relaxed) {
-        show_launcher(app);
-    }
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if !is_shortcut_recording(&handle) {
+            show_launcher_now(&handle, false);
+        }
+    });
 }
-fn show_launcher_now(app: &AppHandle) {
+pub fn is_shortcut_recording(app: &AppHandle) -> bool {
+    app.state::<WindowState>().shortcut_recording.load(Ordering::Relaxed)
+        && app.get_webview_window("main").is_some_and(|main| main.is_focused().unwrap_or(false))
+}
+
+fn launcher_bounds(
+    origin: PhysicalPosition<i32>,
+    available: PhysicalSize<u32>,
+    scale: f64,
+) -> (PhysicalPosition<i32>, PhysicalSize<u32>) {
+    let width = ((LAUNCHER_WIDTH * scale).round() as u32).min(available.width);
+    let height = ((LAUNCHER_HEIGHT * scale).round() as u32).min(available.height);
+    let position = PhysicalPosition::new(
+        origin.x + ((available.width - width) / 2) as i32,
+        origin.y + ((available.height - height) / 2) as i32,
+    );
+    (position, PhysicalSize::new(width, height))
+}
+
+fn center_launcher(window: &WebviewWindow) -> tauri::Result<()> {
+    let monitor = window
+        .cursor_position()
+        .and_then(|cursor| window.monitor_from_point(cursor.x, cursor.y))
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    let Some(monitor) = monitor else {
+        return window.center();
+    };
+
+    let area = monitor.work_area();
+    let (position, size) = launcher_bounds(area.position, area.size, monitor.scale_factor());
+    // Move onto the destination display before sizing so its DPI change is applied first.
+    window.set_position(position)?;
+    window.set_size(size)?;
+    window.set_position(position)
+}
+
+fn show_launcher_now(app: &AppHandle, from_floating_button: bool) {
+    crate::clipboard::remember_launcher(app, from_floating_button);
     let existing = app.get_webview_window("launcher");
     let created = existing.is_none();
     if created {
@@ -160,49 +206,9 @@ fn show_launcher_now(app: &AppHandle) {
     else {
         return;
     };
-    if created {
+    if center_launcher(&window).is_err() {
         let _ = window.center();
     }
-    if let Some(floating) = app.get_webview_window("floating") {
-        if let (Ok(position), Ok(size), Ok(Some(monitor))) = (
-            floating.outer_position(),
-            floating.outer_size(),
-            floating.current_monitor(),
-        ) {
-            let area = monitor.work_area();
-            let scale = monitor.scale_factor();
-            let logical_width = 796.0_f64.min(area.size.width as f64 / scale);
-            let logical_height = 416.0_f64.min(area.size.height as f64 / scale);
-            let _ = window.set_size(LogicalSize::new(logical_width, logical_height));
-            // Include Windows' invisible frame and account for a popup currently
-            // on a monitor with a different scale factor.
-            let current_scale = window.scale_factor().unwrap_or(scale);
-            let outer = window.outer_size().unwrap_or(tauri::PhysicalSize::new(
-                (logical_width * current_scale).round() as u32,
-                (logical_height * current_scale).round() as u32,
-            ));
-            let width = (outer.width as f64 / current_scale * scale).round() as u32;
-            let height = (outer.height as f64 / current_scale * scale).round() as u32;
-            let gap = (10.0 * scale).round() as i32;
-            let x = if position.x + (size.width / 2) as i32
-                > area.position.x + (area.size.width / 2) as i32
-            {
-                position.x - width as i32 - gap
-            } else {
-                position.x + size.width as i32 + gap
-            };
-            let x = x.clamp(
-                area.position.x,
-                area.position.x + area.size.width.saturating_sub(width) as i32,
-            );
-            let y = (position.y - (height / 2) as i32).clamp(
-                area.position.y,
-                area.position.y + area.size.height.saturating_sub(height) as i32,
-            );
-            let _ = window.set_position(PhysicalPosition::new(x, y));
-        }
-    }
-    let _ = ensure_visible(&window);
     // A freshly created popup is shown by launcher_ready after Vue has mounted.
     if app
         .state::<WindowState>()
@@ -215,6 +221,29 @@ fn show_launcher_now(app: &AppHandle) {
     let _ = window.show();
     let _ = window.set_focus();
     let _ = window.emit("launcher:shown", ());
+}
+
+#[cfg(test)]
+mod launcher_tests {
+    use super::*;
+
+    #[test]
+    fn centers_in_the_work_area_of_a_scaled_secondary_display() {
+        let (position, size) = launcher_bounds(
+            PhysicalPosition::new(-1600, 40),
+            PhysicalSize::new(1600, 860),
+            1.25,
+        );
+        assert_eq!(size, PhysicalSize::new(1010, 585));
+        assert_eq!(position, PhysicalPosition::new(-1305, 177));
+    }
+
+    #[test]
+    fn fits_inside_a_small_work_area() {
+        let origin = PhysicalPosition::new(50, -600);
+        let available = PhysicalSize::new(800, 600);
+        assert_eq!(launcher_bounds(origin, available, 2.0), (origin, available));
+    }
 }
 pub fn launcher_blurred(app: &AppHandle) {
     if !app
@@ -301,17 +330,7 @@ pub fn register_shortcut(app: &AppHandle, shortcut: &str) -> AppResult<()> {
             if event.state == ShortcutState::Pressed {
                 // Windows consumes registered key combinations before the WebView sees them.
                 // During recording, deliver the existing combination to the input instead.
-                if let Some(main) = app.get_webview_window("main") {
-                    if app
-                        .state::<WindowState>()
-                        .shortcut_recording
-                        .load(Ordering::Relaxed)
-                        && main.is_focused().unwrap_or(false)
-                    {
-                        let _ = main.emit("shortcut:captured", &label);
-                        return;
-                    }
-                }
+                if captured_shortcut(app, &label) { return; }
                 show_launcher(app);
             }
         })
@@ -320,6 +339,16 @@ pub fn register_shortcut(app: &AppHandle, shortcut: &str) -> AppResult<()> {
             eprintln!("快捷键注册失败: {_error}");
             "快捷键无效或已被其他应用占用，请换一个组合".into()
         })
+}
+pub fn captured_shortcut(app: &AppHandle, label: &str) -> bool {
+    if !is_shortcut_recording(app) {
+        return false;
+    }
+    let Some(main) = app.get_webview_window("main") else {
+        return false;
+    };
+    let _ = main.emit("shortcut:captured", label);
+    true
 }
 pub fn parse_shortcut(value: &str) -> AppResult<Shortcut> {
     value
@@ -353,7 +382,7 @@ pub fn setup(
     let tap = app.state::<ShortcutTap>();
     let tap_error = tap.prepare(app.handle(), preferences.double_tap_key, false).err();
     if tap_error.is_none() {
-        tap.set(preferences.double_tap_key);
+        tap.set_launcher(preferences.double_tap_key);
     }
     set_floating(app.handle(), preferences)?;
     show_launcher(app.handle());
@@ -440,7 +469,8 @@ pub async fn toggle_panel(app: AppHandle, window: WebviewWindow) -> AppResult<()
     {
         return Ok(());
     }
-    show_launcher(&app);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || show_launcher_now(&handle, true));
     Ok(())
 }
 #[tauri::command]
@@ -455,7 +485,10 @@ pub async fn launch_application(
     if !matches!(window.label(), "main" | "launcher") {
         return Err("请从启动器或管理中心打开插件".into());
     }
-    crate::runtime::launch(&app, id, feature, text, detached.unwrap_or(false)).await?;
+    let target = (id == crate::clipboard::ID && window.label() == "launcher")
+        .then(|| crate::clipboard::launcher_target(&app))
+        .flatten();
+    crate::runtime::launch(&app, id, feature, text, detached.unwrap_or(false), target).await?;
     dismiss_launcher(&app);
     Ok(())
 }

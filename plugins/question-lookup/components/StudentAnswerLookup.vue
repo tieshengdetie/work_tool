@@ -32,7 +32,14 @@ const configured = ref(false), credentialsLoading = ref(true), saving = ref(fals
 const apiSettings = ref<InstanceType<typeof StudentApiSettings> | null>(null)
 let queryRevision = 0
 const currentPage = computed(() => result.value?.pages[pageIndex.value])
-const canQuery = computed(() => /^\d{1,20}$/.test(scanReqId.value) && /^\d{1,20}$/.test(homeworkId.value) && configured.value && !credentialsLoading.value && !saving.value)
+const queryBlock = computed(() => {
+  if (!/^\d{1,20}$/.test(scanReqId.value)) return 'scan_req_id 必须是 1～20 位数字。'
+  if (!/^\d{1,20}$/.test(homeworkId.value)) return 'homework_id 必须是 1～20 位数字。'
+  if (credentialsLoading.value) return '正在读取接口认证信息，请稍后重试。'
+  if (saving.value) return '正在保存接口认证信息，请稍后重试。'
+  if (!configured.value) return '请先保存当前环境的接口认证信息。'
+  return ''
+})
 
 function loadManualImages(): void {
   manualError.value = ''
@@ -56,9 +63,10 @@ async function clipboard(): Promise<void> {
   try { rawText.value = unwrap(await desktop.readClipboard()) }
   catch (reason) { error.value = (reason as Error).message }
 }
-async function query(): Promise<void> {
+async function query(event?: KeyboardEvent): Promise<void> {
+  if (busy.value || event?.isComposing) return
   error.value = ''; notice.value = ''
-  if (!canQuery.value) { error.value = '请填写两个数字编号，并先保存接口认证信息。'; return }
+  if (queryBlock.value) { error.value = `未发起查询。${queryBlock.value}`; return }
   busy.value = true
   const revision = ++queryRevision
   viewerRevision.value++
@@ -72,7 +80,9 @@ async function query(): Promise<void> {
     resultParams.value = { scan, homework }; pageIndex.value = 0
     pendingRenderScan.value = ''
     if (!result.value.pages.length) notice.value = '接口查询成功，但尚未返回学生作答图片。'
-  } catch (reason) { if (revision === queryRevision) error.value = (reason as Error).message }
+  } catch (reason) {
+    if (revision === queryRevision) error.value = reason instanceof Error && reason.message ? reason.message : '查询学生作答图失败，请重试。'
+  }
   finally { if (revision === queryRevision) busy.value = false }
 }
 async function copyId(id: string): Promise<void> {
@@ -113,7 +123,7 @@ watch(() => props.rejudgePreview, async preview => {
       await apiSettings.value?.ready()
       if (props.rejudgePreview?.key !== preview.key) return
     }
-    if (canQuery.value) await query()
+    if (!queryBlock.value) await query()
     else notice.value = '已接收重批响应。请求中没有原图地址，请补全扫描／作业编号并查询学生作答图，查询成功后会自动渲染。'
   }
   await nextTick()
@@ -125,23 +135,26 @@ onUnmounted(() => { queryRevision += 1 })
 <template>
   <div class="student-lookup">
     <StudentApiSettings ref="apiSettings" :busy="busy" help="粘贴请求 JSON、日志或链接，自动识别查询参数。" @configured="configured = $event" @loading="credentialsLoading = $event" @saving="saving = $event; emit('saving', $event)" />
-    <form class="settings-card student-query-form" @submit.prevent="query">
+    <section class="settings-card student-query-form" aria-label="查询条件">
       <div class="section-title"><div><h2>查询条件</h2><p>输入文本后自动提取编号，也支持直接填写。</p></div><button type="button" class="text-button" :disabled="busy" @click="clipboard"><Clipboard :size="15" />读取剪贴板</button></div>
       <label class="field"><span>请求文本</span><textarea v-model="rawText" :disabled="busy" class="request-text" rows="4" spellcheck="false" placeholder='粘贴 JSON 或日志，例如：{"scan_req_id":"411546849004505","homework_id":111014}' /></label>
       <p v-if="parseNotice" class="parse-notice" role="status">{{ parseNotice }}</p>
-      <div class="form-grid credential-fields"><label class="field"><span>scan_req_id <b>*</b></span><input v-model.trim="scanReqId" :disabled="busy" inputmode="numeric" placeholder="扫描请求编号" required pattern="[0-9]{1,20}" /></label><label class="field"><span>homework_id <b>*</b></span><input v-model.trim="homeworkId" :disabled="busy" inputmode="numeric" placeholder="作业编号" required pattern="[0-9]{1,20}" /></label></div>
-      <div class="form-actions"><button class="button primary" :disabled="busy || !canQuery"><LoaderCircle v-if="busy" :size="15" class="spin" /><Search v-else :size="15" />{{ busy ? '正在查询…' : '查询学生作答图' }}</button><span class="fixed-platform">查询模式固定为 0</span></div>
-    </form>
+      <div class="form-grid credential-fields">
+        <label class="field"><span>scan_req_id <b>*</b></span><input v-model.trim="scanReqId" :disabled="busy" inputmode="numeric" placeholder="扫描请求编号" required @keydown.enter="query" /></label>
+        <label class="field"><span>homework_id <b>*</b></span><input v-model.trim="homeworkId" :disabled="busy" inputmode="numeric" placeholder="作业编号" required @keydown.enter="query" /></label>
+      </div>
+      <div class="form-actions"><button type="button" class="button primary" :disabled="busy" @click="query()"><LoaderCircle v-if="busy" :size="15" class="spin" /><Search v-else :size="15" />{{ busy ? '正在查询…' : '查询学生作答图' }}</button><span class="fixed-platform">查询模式固定为 0</span></div>
+    </section>
     <div v-if="error" class="inline-message error api-error" role="alert"><AlertCircle :size="16" /><pre>{{ error }}</pre></div>
     <div v-if="notice" class="inline-message" role="status"><Check :size="16" />{{ notice }}</div>
     <section class="student-result">
       <div class="result-heading"><div><h2>学生作答图片</h2><p v-if="resultParams.scan && result?.pages.length">{{ environmentLabel(queryEnvironment) }} · 扫描编号 {{ resultParams.scan }} · 作业编号 {{ resultParams.homework }}</p><p v-else>可直接使用单题渲染；手动载入原图后也可使用重批渲染，无需查询接口。</p></div><div class="image-source-actions"><span v-if="result?.pages.length" class="pill">{{ result.pages.length }} 面</span><button class="text-button" :aria-expanded="manualOpen" @click="manualOpen = !manualOpen"><ImageIcon :size="15" />手动载入图片</button></div></div>
-      <form v-if="manualOpen" class="manual-images" aria-label="手动载入图片" @submit.prevent="loadManualImages">
+      <section v-if="manualOpen" class="manual-images" aria-label="手动载入图片">
         <label class="field"><span>图片地址或 JSON</span><textarea v-model="manualText" rows="3" spellcheck="false" placeholder="每行一页原图地址，或粘贴含 stu_paper_image 的请求／含 student_urls 的图片接口响应 JSON" /></label>
         <p>图片地址按正反页顺序填写；完整图片响应还可载入批改结果图、OCR 图片与题框。</p>
         <p v-if="manualError" class="manual-error" role="alert">{{ manualError }}</p>
-        <button class="button secondary" :disabled="!manualText.trim()">载入图片</button>
-      </form>
+        <button type="button" class="button secondary" :disabled="!manualText.trim()" @click="loadManualImages">载入图片</button>
+      </section>
       <nav v-if="result?.pages.length" class="page-tabs" aria-label="作答图片页码"><button v-for="(_, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
       <AnswerImageViewer :key="viewerRevision" :render-input="renderInput" :page="currentPage ?? emptyPage" :page-index="pageIndex" :page-count="result?.pages.length ?? 0" :boxes="result?.boxes ?? []" :answer-boxes="result?.answerBoxes ?? []" :page-numbers="result?.pages.map(page => page.index) ?? []" @change-page="pageIndex = $event" @go-to-page="number => { const index = result?.pages.findIndex(page => page.index === number) ?? -1; if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
     </section>

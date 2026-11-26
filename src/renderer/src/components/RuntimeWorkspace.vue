@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { ArrowLeft, ExternalLink, MoreHorizontal, Pin, X } from '@lucide/vue'
 import { desktop } from '../api'
 import { reason, type Initialization } from '../extensions'
@@ -38,7 +39,22 @@ function close() {
 }
 function notify(event: string, payload?: unknown) { port?.postMessage({ event, payload }) }
 function connect(event: MessageEvent) {
-  if (initialized || !runtime.value || !frame.value?.contentWindow || event.source !== frame.value.contentWindow || event.origin !== 'null' || event.data?.type !== 'worktool:hello' || event.data?.version !== 1) return
+  if (!runtime.value || !frame.value?.contentWindow || event.source !== frame.value.contentWindow || event.origin !== 'null') return
+  if (event.data?.type === 'worktool:clipboard-paste-result') {
+    if (typeof event.data.id === 'string' && typeof event.data.applied === 'boolean') {
+      void invoke('runtime_request', { operation: 'workspace.clipboard-paste-result', args: { id: event.data.id, applied: event.data.applied } })
+        .catch(failure => { error.value = reason(failure) })
+    }
+    return
+  }
+  if (event.data?.type === 'worktool:clipboard-double-tap') {
+    if (document.hasFocus() && ['control', 'shift', 'alt', 'meta'].includes(event.data.key)) {
+      void invoke('runtime_request', { operation: 'workspace.clipboard-tap', args: { key: event.data.key } })
+        .catch(failure => { error.value = reason(failure) })
+    }
+    return
+  }
+  if (initialized || event.data?.type !== 'worktool:hello' || event.data?.version !== 1) return
   initialized = true
   const channel = new MessageChannel()
   port = channel.port1
@@ -77,8 +93,17 @@ onMounted(async () => {
       invoke<Initialization>('runtime_initialize'),
       getCurrentWindow().onCloseRequested(event => { event.preventDefault(); close() }).then(stop => stops.push(stop)),
       listen('runtime:detached', () => { if (runtime.value) runtime.value.detached = true }).then(stop => stops.push(stop)),
+      listen<Pick<Initialization, 'detached' | 'pinned'>>('runtime:clipboard-mode', ({payload}) => {
+        if (runtime.value?.manifest.id === 'clipboard') Object.assign(runtime.value, payload)
+      }).then(stop => stops.push(stop)),
+      getCurrentWebviewWindow().listen<{id: string; text: string}>('workspace:clipboard-paste', ({payload}) => {
+        frame.value?.contentWindow?.postMessage({type: 'worktool:clipboard-paste', ...payload}, '*')
+      }).then(stop => stops.push(stop)),
     ])
     runtime.value = initialization
+    if (initialization.manifest.id === 'clipboard') {
+      stops.push(await listen('clipboard:changed', () => notify('clipboard:changed')))
+    }
     timeout = setTimeout(() => { if (loading.value) { error.value = '插件启动超时。请关闭此工作区后重试。'; loading.value = false } }, 10_000)
   } catch (failure) { error.value = reason(failure); loading.value = false }
   await nextTick()

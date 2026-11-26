@@ -1,6 +1,15 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo:rerun-if-changed=src/clipboard/macos.m");
+        println!("cargo:rustc-link-lib=framework=AppKit");
+        println!("cargo:rustc-link-lib=framework=ApplicationServices");
+        cc::Build::new()
+            .file("src/clipboard/macos.m")
+            .flag("-fobjc-arc")
+            .compile("worktool_clipboard_macos");
+    }
     let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("..");
     let catalog = root.join(".worktool-packages/official");
     if !catalog.join("index.txt").is_file() {
@@ -34,6 +43,9 @@ fn main() {
     const COMMANDS: &[&str] = &[
         "app_state",
         "choose_storage_directory",
+        "clipboard_shortcuts",
+        "clipboard_settings",
+        "save_clipboard_shortcut",
         "drag_end",
         "drag_start",
         "favorite",

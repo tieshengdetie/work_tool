@@ -278,7 +278,7 @@ impl LocalStore {
         Ok(())
     }
 }
-fn staged_file(path: &Path, content: &[u8]) -> AppResult<tempfile::NamedTempFile> {
+pub(crate) fn staged_file(path: &Path, content: &[u8]) -> AppResult<tempfile::NamedTempFile> {
     let directory = path.parent().ok_or("无效的配置目录")?;
     let mut file = tempfile::NamedTempFile::new_in(directory).map_err(|_| "无法写入本机配置")?;
     file.write_all(content).map_err(|_| "无法写入本机配置")?;

@@ -205,6 +205,7 @@ fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
                 permission.as_str(),
                 "native.question" | "worker" | "native.authenticator" | "images.remote"
             ))
+            && !(official && manifest.id == crate::clipboard::ID && permission == "native.clipboard")
         {
             return Err(format!("当前来源不能申请权限：{permission}"));
         }
@@ -638,6 +639,9 @@ pub async fn plugin_install(
             .ok_or("目录中没有此插件")?;
         registry.install(package, None)?;
     }
+    if id == crate::clipboard::ID {
+        crate::clipboard::installation_changed(&app).await;
+    }
     changed(&app);
     Ok(())
 }
@@ -657,6 +661,9 @@ pub async fn plugin_manage(
         "disable" => registry.toggle(&id, Some(false))?,
         "uninstall" => registry.toggle(&id, None)?,
         _ => return Err("未知的插件操作".into()),
+    }
+    if id == crate::clipboard::ID {
+        crate::clipboard::installation_changed(&app).await;
     }
     changed(&app);
     Ok(())
@@ -678,6 +685,9 @@ pub async fn plugin_clear_data(
     let runtimes = app.state::<runtime::Runtimes>();
     let _runtime_guard = runtimes.prevent_mutation(&id).await?;
     let _guard = context.mutation.lock().await;
+    if id == crate::clipboard::ID {
+        return crate::clipboard::clear_data(&app);
+    }
     context.local.lock().await.clear_plugin_data(&id)?;
     changed(&app);
     Ok(())

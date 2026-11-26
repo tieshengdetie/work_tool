@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, Blocks, HardDrive, Keyboard, ListTree, Search, Settings2, Upload } from '@lucide/vue'
-import type { LocalPreferences, QueryEnvironment } from '../../shared/types'
+import type { DoubleTapKey, LocalPreferences, QueryEnvironment } from '../../shared/types'
 import { desktop, initialState, unwrap } from './api'
 import { packages, reason, type Listing } from './extensions'
 import QuestionEndpointSettings from '../../../plugins/question-lookup/components/QuestionEndpointSettings.vue'
+import type { Preferences, Shortcuts } from '../../../plugins/clipboard/api'
 
 const params = new URLSearchParams(location.search)
 const page = ref(params.get('page') === 'settings' ? 'settings' : 'catalog')
-const settingsTab = ref('general')
+const settingsTab = ref(params.get('tab') === 'clipboard' ? 'clipboard' : 'general')
 const endpointEnvironment = ref<QueryEnvironment>('test')
 const endpointSaving = ref(false)
 const state = ref(structuredClone(initialState))
@@ -21,12 +23,40 @@ const search = ref(''), category = ref(''), toast = ref(''), failure = ref(''), 
 const categories = computed(() => [...new Set(list.value.map(item => item.manifest.category))])
 const filtered = computed(() => list.value.filter(({ manifest: item }) => (!category.value || category.value === item.category) && `${item.name} ${item.description} ${item.features.flatMap(feature => [feature.name, ...feature.aliases]).join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())))
 const localForm = reactive<LocalPreferences>({ ...initialState.preferences, doubleTapKey: null })
-const shortcutInput = ref<HTMLInputElement>()
+const activeShortcut = ref<HTMLInputElement>()
+const clipboardShortcuts = ref<Shortcuts>({ history: null, floating: null, doubleTap: {key:null, floating:false} })
+const clipboardPreferences = ref<Preferences>()
+const clipboardTap = ref<{key: DoubleTapKey | null; floating: boolean}>({key:null, floating:false})
+const clipboardShortcutError = ref('')
+const keepClipboardFavorites = ref(true)
+const clipboardInputs = [{id:'history', label:'打开「剪贴板」'}, {id:'floating', label:'打开「悬浮剪贴板」'}] as const
+const clipboardEnabled = computed(() => list.value.some(item => item.manifest.id === 'clipboard' && item.installed && item.enabled))
 const shortcutRecording = ref(false)
 const stops: (() => void)[] = []
 let shortcutRecordingTask: Promise<void> = Promise.resolve()
 let loadedPreferences = false, revision = 0
-watch(shortcutInput, input => { if (!input && shortcutRecording.value) setShortcutRecording(false) })
+watch([clipboardEnabled, page, settingsTab], ([enabled, currentPage, tab]) => {
+  if (enabled && currentPage === 'settings' && tab === 'clipboard') void readClipboardSettings()
+}, { immediate: true })
+async function readClipboardSettings() {
+  try {
+    const result = await invoke<{preferences: Preferences; shortcuts: Shortcuts; shortcutError: string}>('clipboard_settings', {operation:'settings'})
+    clipboardPreferences.value = result.preferences
+    clipboardShortcuts.value = result.shortcuts
+    clipboardTap.value = {...result.shortcuts.doubleTap}
+    clipboardShortcutError.value = result.shortcutError
+  }
+  catch (error) { failure.value = reason(error) }
+}
+function focusShortcut(event: FocusEvent) {
+  activeShortcut.value = event.currentTarget as HTMLInputElement
+  setShortcutRecording(true)
+}
+function blurShortcut(event: FocusEvent) {
+  if (activeShortcut.value !== event.currentTarget) return
+  activeShortcut.value = undefined
+  setShortcutRecording(false)
+}
 function formatShortcut(value: string): string {
   const labels: Record<string, string> = { CommandOrControl: state.value.platform === 'darwin' ? 'Cmd' : 'Ctrl', Command: 'Cmd', Meta: 'Cmd', Control: 'Ctrl', Option: 'Alt' }
   return value.split('+').map(key => labels[key] ?? key).join(' + ')
@@ -42,12 +72,20 @@ function setShortcutRecording(active: boolean): void {
   })
 }
 function captureRegisteredShortcut(shortcut: string): void {
-  if (shortcutRecording.value && document.activeElement === shortcutInput.value) localForm.shortcut = shortcut
+  if (shortcutRecording.value && activeShortcut.value && document.activeElement === activeShortcut.value) {
+    setCapturedShortcut(activeShortcut.value, shortcut)
+  }
 }
 function onWindowBlur(): void { if (shortcutRecording.value) setShortcutRecording(false) }
+watch([page, settingsTab], () => {
+  if (activeShortcut.value) {
+    activeShortcut.value = undefined
+    setShortcutRecording(false)
+  }
+})
 function onWindowFocus(): void {
   void refresh()
-  if (shortcutInput.value && document.activeElement === shortcutInput.value) setShortcutRecording(true)
+  if (activeShortcut.value && document.activeElement === activeShortcut.value) setShortcutRecording(true)
 }
 function captureShortcut(event: KeyboardEvent): void {
   if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) return
@@ -58,7 +96,35 @@ function captureShortcut(event: KeyboardEvent): void {
   if (!event.ctrlKey && !event.metaKey && !event.altKey) { notify('请同时按住控制键、命令键或选项键，再按其他按键'); return }
   const key = event.code === 'Space' ? 'Space' : event.code.startsWith('Key') ? event.code.slice(3) : event.code.startsWith('Digit') ? event.code.slice(5) : event.key.startsWith('Arrow') ? event.key.slice(5) : event.key
   if (!/^(?:[A-Z0-9]|F\d{1,2}|Space|Enter|Tab|Backspace|Delete|Up|Down|Left|Right|Home|End|PageUp|PageDown)$/.test(key)) { notify('暂不支持这个按键，请换一组组合键'); return }
-  localForm.shortcut = [event.metaKey ? 'Command' : '', event.ctrlKey ? 'Control' : '', event.altKey ? 'Alt' : '', event.shiftKey ? 'Shift' : '', key].filter(Boolean).join('+')
+  const combination = [event.metaKey ? 'Command' : '', event.ctrlKey ? 'Control' : '', event.altKey ? 'Alt' : '', event.shiftKey ? 'Shift' : '', key].filter(Boolean).join('+')
+  setCapturedShortcut(event.currentTarget as HTMLInputElement, combination)
+}
+function setCapturedShortcut(input: HTMLInputElement, combination: string) {
+  const feature = input.dataset.clipboardShortcut
+  if (feature === 'history' || feature === 'floating') saveClipboardShortcut(feature, combination)
+  else localForm.shortcut = combination
+}
+function saveClipboardShortcut(feature: 'history' | 'floating', value: string | null) {
+  void run(async () => {
+    clipboardShortcuts.value = await invoke<Shortcuts>('save_clipboard_shortcut', {feature, value})
+  }, value ? '剪贴板快捷键已保存' : '剪贴板快捷键已清除')
+}
+function saveClipboardTap() {
+  void run(async () => {
+    await invoke('clipboard_settings', {operation:'doubleTap', args:{settings:clipboardTap.value}})
+    clipboardShortcutError.value = ''
+  }, '双击唤起设置已保存')
+}
+function saveClipboardPreferences() {
+  if (!clipboardPreferences.value) return
+  void run(() => invoke('clipboard_settings', {operation:'preferences', args:{preferences:clipboardPreferences.value}}), '剪贴板偏好已保存')
+}
+function askClearClipboard() {
+  confirmation.value = {
+    title: '清空剪贴板历史？',
+    text: keepClipboardFavorites.value ? '已收藏的条目会保留。' : '收藏也会被删除，此操作不可恢复。',
+    submit: () => void run(() => invoke('clipboard_settings', {operation:'clear', args:{keepFavorites:keepClipboardFavorites.value}}), '剪贴板历史已清空'),
+  }
 }
 
 function notify(message: string) { toast.value = message }
@@ -81,6 +147,11 @@ async function run(action: () => Promise<unknown>, message?: string) {
   finally { busy.value = false }
 }
 function navigate(next: string) {
+  if (next === 'clipboard-settings') {
+    navigate('settings')
+    settingsTab.value = 'clipboard'
+    return
+  }
   page.value = next.startsWith('plugin:') ? 'catalog' : ['settings', 'features'].includes(next) ? next : 'catalog'
   selected.value = next.startsWith('plugin:') ? next.slice(7) : ''
   packageFile.value = undefined; search.value = ''; category.value = ''; failure.value = ''; toast.value = ''
@@ -100,6 +171,7 @@ const permissionNames: Record<string, string> = {
   storage: '插件存储', 'clipboard.read': '读取文本剪贴板', 'clipboard.write': '写入文本剪贴板',
   'native.authenticator': '加密保险库、凭据库和文件选择', 'files.readText': '选择并读取文本文件', worker: '平台工作进程',
   'native.question': '题目接口与分环境地址', 'images.remote': '加载外部图片',
+  'native.clipboard': '后台剪贴板历史、原生粘贴和拖拽',
 }
 function install(item: Listing) {
   void run(async () => {
@@ -175,7 +247,7 @@ onUnmounted(() => {
             <button v-if="detail.installed && detail.enabled && !packageFile" class="button primary" :disabled="busy" @click="open(detail)">打开</button>
             <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, detail.enabled ? 'disable' : 'enable')">{{ detail.enabled ? '停用' : '启用' }}</button>
             <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, 'uninstall')">卸载</button>
-            <button v-if="detail.manifest.permissions.includes('storage') && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="clear(detail)">清除存储数据</button>
+            <button v-if="(detail.manifest.permissions.includes('storage') || detail.manifest.id === 'clipboard') && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="clear(detail)">清除存储数据</button>
           </div>
           <p v-if="detail.running" class="quiet">正在运行 {{ detail.running }} 个工作区</p>
           <section class="detail-section"><h2>功能入口</h2><div v-for="entry in detail.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><button v-if="detail.installed && detail.enabled" class="text-button" :disabled="busy" @click="open(detail, entry)">打开</button></div></section>
@@ -206,15 +278,15 @@ onUnmounted(() => {
       <aside class="manager-side settings-side"><h2>宿主设置</h2>
         <button :class="{ selected: settingsTab === 'general' }" @click="settingsTab = 'general'"><Keyboard :size="17" />桌面与快捷键</button>
         <button :class="{ selected: settingsTab === 'storage' }" @click="settingsTab = 'storage'"><HardDrive :size="17" />本机存储</button>
-        <template v-if="installed.some(item => item.manifest.id === 'question-lookup')">
-          <h2>插件设置</h2><button :class="{ selected: settingsTab === 'question-lookup' }" @click="settingsTab = 'question-lookup'">题目数据查询</button>
-        </template>
+        <h2 v-if="clipboardEnabled || installed.some(item => item.manifest.id === 'question-lookup')">插件设置</h2>
+        <button v-if="clipboardEnabled" :class="{ selected: settingsTab === 'clipboard' }" @click="settingsTab = 'clipboard'">剪贴板</button>
+        <button v-if="installed.some(item => item.manifest.id === 'question-lookup')" :class="{ selected: settingsTab === 'question-lookup' }" @click="settingsTab = 'question-lookup'">题目数据查询</button>
       </aside>
       <section class="manager-content">
         <template v-if="settingsTab === 'general'">
           <header class="manager-heading"><h1>桌面与快捷键</h1></header>
           <form class="settings-lines" @submit.prevent="saveLocal">
-            <label class="settings-line"><span><strong>全局唤起快捷键</strong><small>{{ shortcutRecording ? '请按下新的组合键' : '点击输入框后录入组合键' }}</small></span><input ref="shortcutInput" :value="formatShortcut(localForm.shortcut)" aria-label="全局唤起快捷键" readonly @focus="setShortcutRecording(true)" @blur="setShortcutRecording(false)" @keydown="captureShortcut" /></label>
+            <label class="settings-line"><span><strong>全局唤起快捷键</strong><small>点击输入框后录入组合键</small></span><input :value="formatShortcut(localForm.shortcut)" aria-label="全局唤起快捷键" readonly @focus="focusShortcut" @blur="blurShortcut" @keydown="captureShortcut" /></label>
             <label v-if="state.platform === 'darwin' || state.platform === 'win32'" class="settings-line">
               <span><strong>双击按键唤起</strong><small>{{ state.platform === 'darwin' ? '连续轻按并松开同一个修饰键两次。首次使用需开启输入监控。' : '连续轻按并松开同一个修饰键两次。' }}</small></span>
               <select v-model="localForm.doubleTapKey" aria-label="双击按键唤起">
@@ -227,6 +299,47 @@ onUnmounted(() => {
             <label class="settings-line"><span><strong>桌面悬浮按钮</strong><small>拖动后自动吸边并记住位置</small></span><input v-model="localForm.floating" type="checkbox" /></label>
             <div class="form-actions"><button class="button secondary" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button><button class="button primary" :disabled="busy" type="submit">保存设置</button></div>
           </form>
+        </template>
+        <template v-else-if="settingsTab === 'clipboard'">
+          <header class="manager-heading"><h1>剪贴板</h1></header>
+          <section v-if="clipboardEnabled" class="settings-lines detail-section" aria-label="剪贴板快捷键">
+            <h2>剪贴板快捷键</h2>
+            <form v-if="state.platform === 'darwin' || state.platform === 'win32'" @submit.prevent="saveClipboardTap">
+              <label class="settings-line">
+                <span><strong>双击按键唤起</strong><small>{{ state.platform === 'darwin' ? '连续轻按并松开同一按键两次。需要系统输入监控权限。' : '连续轻按并松开同一按键两次。' }}</small></span>
+                <select v-model="clipboardTap.key" aria-label="剪贴板双击按键">
+                  <option :value="null">关闭</option><option value="control">Ctrl</option><option value="shift">Shift</option>
+                  <option value="alt">{{ state.platform === 'darwin' ? 'Option' : 'Alt' }}</option>
+                  <option value="meta">{{ state.platform === 'darwin' ? 'Command' : 'Windows' }}</option>
+                </select>
+              </label>
+              <label class="settings-line"><span>打开方式</span><select v-model="clipboardTap.floating" :disabled="!clipboardTap.key"><option :value="false">剪贴板</option><option :value="true">悬浮剪贴板</option></select></label>
+              <div class="form-actions"><button class="button primary" :disabled="busy || !clipboardPreferences" type="submit">保存双击设置</button></div>
+            </form>
+            <div v-for="shortcut in clipboardInputs" :key="shortcut.id" class="settings-line">
+              <label :for="'clipboard-shortcut-' + shortcut.id"><strong>{{ shortcut.label }}</strong><small>点击输入框后按下组合键，立即保存</small></label>
+              <input :id="'clipboard-shortcut-' + shortcut.id" :data-clipboard-shortcut="shortcut.id" :value="formatShortcut(clipboardShortcuts[shortcut.id] || '')"
+                placeholder="未设置" readonly @focus="focusShortcut" @blur="blurShortcut" @keydown="captureShortcut" />
+              <button class="button secondary" :disabled="busy || !clipboardShortcuts[shortcut.id]" @click="saveClipboardShortcut(shortcut.id, null)">清除</button>
+            </div>
+            <p v-if="clipboardShortcutError" class="quiet status-error" role="alert">{{ clipboardShortcutError }}</p>
+          </section>
+          <form v-if="clipboardPreferences" class="settings-lines detail-section" aria-label="剪贴板偏好" @submit.prevent="saveClipboardPreferences">
+            <h2>操作方式</h2>
+            <label class="settings-line">按回车键<select v-model="clipboardPreferences.enter"><option value="paste">执行粘贴</option><option value="copy">复制</option></select></label>
+            <label class="settings-line">鼠标双击<select v-model="clipboardPreferences.doubleClick"><option value="paste">执行粘贴</option><option value="copy">复制</option></select></label>
+            <label class="settings-line">多选文本分隔符<textarea v-model="clipboardPreferences.separator" rows="2" maxlength="256" /></label>
+            <button class="text-button" type="button" @click="clipboardPreferences.separator = '\n'">使用换行分隔</button>
+            <h2 class="detail-section">历史记录</h2>
+            <label class="settings-line">记录到本机<input v-model="clipboardPreferences.recording" type="checkbox" /></label>
+            <label class="settings-line">普通历史条数<input v-model.number="clipboardPreferences.maxItems" type="number" min="1" max="5000" required /></label>
+            <label class="settings-line">普通历史容量（MiB）<input v-model.number="clipboardPreferences.maxMib" type="number" min="1" max="256" required /></label>
+            <div class="form-actions"><button class="button primary" type="submit" :disabled="busy">保存偏好设置</button></div>
+          </form>
+          <div v-if="clipboardPreferences" class="settings-lines detail-section">
+            <label class="settings-line">清空时保留收藏<input v-model="keepClipboardFavorites" type="checkbox" /></label>
+            <button class="button secondary" :disabled="busy" @click="askClearClipboard">清空历史…</button>
+          </div>
         </template>
         <template v-else-if="settingsTab === 'storage'">
           <header class="manager-heading"><h1>本机存储</h1></header>

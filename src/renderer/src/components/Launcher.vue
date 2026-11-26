@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { AppWindow, Blocks, Search, Settings2, X } from '@lucide/vue'
+import { AppWindow, Blocks, Clipboard, Search, Settings2, X } from '@lucide/vue'
 import type { LauncherState } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
 import { entries, inputMatches, keywordMatch, packages, reason, type Entry, type Listing } from '../extensions'
@@ -16,12 +16,22 @@ const appsLoading = ref(false), appsError = ref('')
 const state = ref<LauncherState>({ connected: false, favorites: [], recent: [] })
 const query = ref(''), suggested = ref(''), error = ref('')
 const search = ref<HTMLInputElement>()
+const shell = ref<HTMLElement>(), body = ref<HTMLElement>(), menuElement = ref<HTMLElement>()
 const loaded = ref(false), busy = ref(false), selected = ref('')
-const historyLoaded = ref(false)
 const menu = ref<{ tile: PluginTile; x: number; y: number }>()
 const index = computed(() => entries(plugins.value))
 const input = computed(() => query.value || suggested.value)
 const contentMatches = computed(() => input.value ? inputMatches(index.value, input.value) : [])
+const clipboardMatch = computed(() => {
+  if (!suggested.value || query.value) return
+  return contentMatches.value.find(entry => entry.key === 'json-tools/match') ?? contentMatches.value[0]
+})
+const clipboardPreview = computed(() => {
+  if (!clipboardMatch.value) return ''
+  const text = suggested.value.trim()
+  const preview = text.slice(0, 160).replace(/[\uD800-\uDBFF]$/, '').replace(/\s+/g, ' ')
+  return text.length > 160 ? `${preview}…` : preview
+})
 const keywords = computed(() => query.value.trim() ? index.value.filter(entry => keywordMatch(entry, query.value)) : [])
 const toTile = (entry: Entry, prefix: string, text?: string): PluginTile => ({ key: `${prefix}:${entry.key}`, label: entry.feature.name, plugin: entry.plugin, entry, input: text })
 const appTiles = computed(() => searchInstalledApps(localApps.value, query.value).map(app => ({ key: `app:${app.id}`, label: app.name, app })))
@@ -56,20 +66,24 @@ const groups = computed<{ title: string; tiles: Tile[] }[]>(() => {
     { title: '本机应用', tiles: appTiles.value },
   ].filter(group => group.tiles.length)
   return [
-    ...(matching.tiles.length ? [matching] : []),
+    matching,
     { title: '最近使用', tiles: recent.value.map(entry => toTile(entry, 'recent')) },
     { title: '已固定', tiles: index.value.filter(saved).map(entry => toTile(entry, 'pin')) },
     { title: '已安装', tiles: plugins.value.filter(item => item.installed && item.enabled).flatMap(item => {
       const entry = legacyEntry(item.manifest.id); return entry ? [toTile(entry, 'installed')] : []
     }) },
     { title: '可安装', tiles: plugins.value.filter(item => !item.installed).map(plugin => ({ key: `catalog:${plugin.manifest.id}`, label: plugin.manifest.name, plugin })) },
-  ]
+  ].filter(group => group.tiles.length)
 })
 const tiles = computed(() => groups.value.flatMap(group => group.tiles))
+const selection = computed(() => selected.value || (clipboardMatch.value ? `input:${clipboardMatch.value.key}` : ''))
 const stops: (() => void)[] = []
 let generation = 0
 let listRevision = 0
 let appsRevision = 0
+let catalogReady = Promise.resolve()
+let clipboardPending = false
+let queuedEnter = false
 async function refreshApps() {
   const revision = ++appsRevision
   appsLoading.value = true
@@ -88,14 +102,15 @@ async function refreshApps() {
 }
 async function refresh() {
   const revision = ++listRevision
+  catalogReady = packages.list().then(next => {
+    if (revision === listRevision) plugins.value = next
+  }).catch(failure => {
+    if (revision === listRevision) error.value = reason(failure)
+  }).finally(() => {
+    if (revision === listRevision) loaded.value = true
+  })
   await Promise.all([
-    packages.list().then(next => {
-      if (revision === listRevision) plugins.value = next
-    }).catch(failure => {
-      if (revision === listRevision) error.value = reason(failure)
-    }).finally(() => {
-      if (revision === listRevision) loaded.value = true
-    }),
+    catalogReady,
     desktop.launcherState().then(history => {
       if (revision !== listRevision) return
       if (history.ok) state.value = history.data
@@ -103,25 +118,45 @@ async function refresh() {
         state.value.connected = false
         error.value = history.error
       }
-      historyLoaded.value = true
     }),
   ])
 }
-async function shown(refreshData = true) {
+async function shown(firstOpen = false) {
   const revision = ++generation
-  query.value = ''; suggested.value = ''; menu.value = undefined; selected.value = ''
-  await nextTick(); search.value?.focus()
-  if (refreshData) {
-    error.value = ''
-    void refresh()
-  }
+  clipboardPending = true
+  queuedEnter = false
+  query.value = ''; suggested.value = ''; menu.value = undefined; selected.value = ''; error.value = ''
+  void refresh()
   void refreshApps()
+  if (firstOpen) await desktop.launcherReady()
+  await nextTick()
+  if (revision !== generation) return
+  if (body.value) body.value.scrollTop = 0
+  search.value?.focus()
   const result = await desktop.readClipboard()
-  if (revision === generation && result.ok && result.data.length <= 1_048_576) suggested.value = result.data
+  // A catalog update may supersede the one started by this invocation.
+  while (revision === generation) {
+    const catalog = catalogReady
+    await catalog
+    if (catalog === catalogReady) break
+  }
+  if (revision !== generation) return
+  clipboardPending = false
+  if (result.ok && result.data.length <= 1_048_576) suggested.value = result.data
+  const shouldOpen = queuedEnter && document.activeElement === search.value && document.hasFocus()
+  queuedEnter = false
+  if (shouldOpen) openSelection()
 }
-function edited() { generation++; suggested.value = ''; selected.value = ''; menu.value = undefined }
+function edited() {
+  generation++
+  clipboardPending = false
+  queuedEnter = false
+  suggested.value = ''; selected.value = ''; menu.value = undefined
+}
+function hide() { edited(); void desktop.hide() }
 async function run(operation: () => Promise<unknown>) {
   if (busy.value) return
+  queuedEnter = false
   busy.value = true; menu.value = undefined; error.value = ''
   try { await operation() } catch (failure) { error.value = reason(failure) }
   finally { busy.value = false }
@@ -132,6 +167,10 @@ function open(tile: Tile, detached = false) {
     return
   }
   void run(() => tile.entry ? packages.open(tile.entry, tile.input, detached) : packages.management(`plugin:${tile.plugin.manifest.id}`))
+}
+function openSelection() {
+  const tile = tiles.value.find(item => item.key === selection.value) ?? tiles.value[0]
+  if (tile) open(tile)
 }
 function pin(tile: PluginTile) {
   if (!tile.entry) return
@@ -145,8 +184,19 @@ function pin(tile: PluginTile) {
 function context(tile: Tile, event: MouseEvent) {
   if ('app' in tile || !tile.entry) return
   selected.value = tile.key
-  menu.value = { tile, x: Math.min(event.clientX, window.innerWidth - 155), y: Math.min(event.clientY, window.innerHeight - 88) }
-  void nextTick(() => document.querySelector<HTMLButtonElement>('.launch-menu button')?.focus())
+  const current = { tile, x: event.clientX, y: event.clientY }
+  menu.value = current
+  void nextTick(() => {
+    if (menu.value?.tile !== tile || !shell.value || !menuElement.value) return
+    const bounds = shell.value.getBoundingClientRect()
+    const { offsetWidth, offsetHeight } = menuElement.value
+    menu.value = {
+      tile,
+      x: Math.max(bounds.left + 8, Math.min(current.x, bounds.right - offsetWidth - 8)),
+      y: Math.max(bounds.top + 8, Math.min(current.y, bounds.bottom - offsetHeight - 8)),
+    }
+    menuElement.value.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+  })
 }
 function management(page?: string) { void run(() => packages.management(page)) }
 function keydown(event: KeyboardEvent) {
@@ -154,20 +204,24 @@ function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault()
     if (menu.value) { menu.value = undefined; search.value?.focus() }
-    else if (query.value || contentMatches.value.length) { query.value = ''; edited(); search.value?.focus() }
-    else void desktop.hide()
+    else if (query.value || clipboardMatch.value) { query.value = ''; edited(); search.value?.focus() }
+    else hide()
     return
   }
-  if (menu.value || !tiles.value.length) return
-  if (event.key === 'Enter' && (event.target === search.value || selected.value)) {
-    const tile = tiles.value.find(item => item.key === selected.value) ?? tiles.value[0]
-    if (event.target !== search.value && !(event.target as HTMLElement)?.classList.contains('launch-tile')) return
-    event.preventDefault(); open(tile); return
+  if (menu.value) return
+  if (event.key === 'Enter') {
+    const fromSearch = event.target === search.value
+    if (!fromSearch && !(event.target as HTMLElement)?.classList.contains('launch-tile')) return
+    event.preventDefault()
+    if (event.repeat || busy.value) return
+    if (fromSearch && clipboardPending) queuedEnter = true
+    else openSelection()
+    return
   }
-  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  if (!tiles.value.length || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.launch-tile'))
-  const current = buttons.findIndex(button => button.dataset.tile === selected.value)
-  if (current === -1 && ['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target === search.value) return
+  const current = buttons.findIndex(button => button.dataset.tile === selection.value)
+  if (!selected.value && ['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target === search.value) return
   event.preventDefault()
   let target = buttons[0]
   if (current >= 0) {
@@ -184,62 +238,92 @@ function keydown(event: KeyboardEvent) {
   selected.value = target.dataset.tile ?? ''
   target.focus()
 }
-onMounted(async () => {
-  stops.push(desktop.onLauncherShown(() => void shown()), desktop.onChanged(() => void refresh()))
-  void refresh()
-  await desktop.launcherReady()
-  void shown(false)
+onMounted(() => {
+  stops.push(
+    desktop.onLauncherShown(() => void shown()),
+    desktop.onChanged(() => void refresh()),
+  )
+  void shown(true)
 })
 onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(stop => stop()) })
 </script>
 
 <template>
-  <main class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @click.self="menu = undefined">
-    <header class="launch-search" @click="menu = undefined">
-      <img class="wt-symbol" src="/worktool.png" alt="" />
-      <Search :size="19" class="muted" />
-      <input ref="search" v-model="query" aria-label="搜索功能或本机应用" placeholder="搜索功能、本机应用或粘贴内容" autocomplete="off" spellcheck="false" @input="edited" />
-      <button v-if="query || contentMatches.length" class="icon-button" title="清除内容" aria-label="清除内容" @click="query = ''; edited(); search?.focus()"><X :size="17" /></button>
-      <button class="icon-button" title="插件中心" aria-label="插件中心" @click="management()"><Blocks :size="19" /></button>
-      <button class="icon-button" title="设置" aria-label="设置" @click="management('settings')"><Settings2 :size="19" /></button>
-    </header>
-    <div class="launch-body" @click="menu = undefined">
-      <p v-if="!loaded" class="quiet" role="status">正在读取插件…</p>
-      <p v-else-if="!tiles.length && query.trim() && !appsLoading && !appsError" class="quiet">没有找到相关功能或本机应用</p>
-      <section v-for="group in groups" :key="group.title" class="launch-group">
-        <h2>{{ group.title }}</h2>
-        <div v-if="group.tiles.length" class="launch-grid">
-          <button v-for="tile in group.tiles" :key="tile.key" class="launch-tile" :class="{ selected: selected === tile.key }" :data-tile="tile.key" :title="'app' in tile ? tile.label : tile.plugin.manifest.description" :disabled="busy" @focus="selected = tile.key" @click.stop="open(tile)" @contextmenu.prevent.stop="context(tile, $event)">
-            <template v-if="'app' in tile">
-              <img v-if="appIcons[tile.app.id]" class="launch-app-image" :src="appIcons[tile.app.id] ?? undefined" alt="" width="36" height="36" draggable="false" @error="appIcons[tile.app.id] = null" />
-              <span v-else class="launch-app-icon"><AppWindow :size="20" aria-hidden="true" /></span>
-            </template>
-            <img v-else :src="tile.plugin.iconUrl" alt="" width="36" height="36" />
-            <span>{{ tile.label }}</span>
-          </button>
+  <div class="launch-stage" @click.self="hide">
+    <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown">
+      <header class="launch-search" @click="menu = undefined">
+        <img class="wt-symbol" src="/worktool.png" alt="" />
+        <div class="launch-search-field">
+          <div v-if="clipboardPreview" class="launch-clipboard-preview" aria-label="剪贴板内容摘要">
+            <Clipboard :size="15" aria-hidden="true" />
+            <span>{{ clipboardPreview }}</span>
+          </div>
+          <Search :size="19" aria-hidden="true" />
+          <input ref="search" v-model="query" aria-label="搜索功能或本机应用" :placeholder="clipboardPreview ? '筛选功能或本机应用' : '搜索功能、本机应用或粘贴内容'" autocomplete="off" spellcheck="false" @input="edited" @compositionstart="edited" @blur="queuedEnter = false" />
+          <button v-if="query || clipboardMatch" class="icon-button" title="清除内容" aria-label="清除内容" @click="query = ''; edited(); search?.focus()"><X :size="16" /></button>
         </div>
-        <p v-else-if="(group.title === '最近使用' || group.title === '已固定') && (!historyLoaded || !loaded)" class="quiet">正在读取使用记录…</p>
-        <p v-else-if="loaded" class="quiet">{{ group.title === '已固定' ? '右键点击功能即可固定' : group.title === '最近使用' ? '暂无使用记录' : '暂无插件' }}</p>
-      </section>
-      <p v-if="query.trim() && appsLoading && !appTiles.length" class="quiet" role="status">正在读取本机应用…</p>
-      <p v-if="query.trim() && appsError" class="quiet" role="status">{{ appsError }} <button class="text-button" @click="refreshApps">重试</button></p>
-    </div>
-    <footer class="launch-footer"><span>WorkTool</span><span v-if="error" role="alert" class="status-error">{{ error }}</span><span v-else><kbd>↑ ↓</kbd> 选中 <kbd>↵</kbd> 打开 <kbd>Esc</kbd> 返回</span></footer>
-    <div v-if="menu" class="launch-menu" role="group" aria-label="功能操作" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
-      <button :disabled="!state.connected" @click="pin(menu.tile)">{{ menu.tile.entry && saved(menu.tile.entry) ? '取消固定' : '固定功能' }}</button>
-      <button @click="open(menu.tile, true)">打开独立窗口</button>
-    </div>
-  </main>
+        <div class="launch-actions">
+          <button class="icon-button" title="插件中心" aria-label="插件中心" @click="management()"><Blocks :size="18" /></button>
+          <button class="icon-button" title="设置" aria-label="设置" @click="management('settings')"><Settings2 :size="18" /></button>
+        </div>
+      </header>
+      <div ref="body" class="launch-body" @click="menu = undefined">
+        <p v-if="!loaded" class="quiet" role="status">正在读取插件…</p>
+        <p v-else-if="!tiles.length && query.trim() && !appsLoading && !appsError" class="quiet">没有找到相关功能或本机应用</p>
+        <p v-else-if="!tiles.length && !query.trim() && !error" class="quiet">暂无可用插件</p>
+        <section v-for="group in groups" :key="group.title" class="launch-group">
+          <h2>{{ group.title }}</h2>
+          <div class="launch-grid">
+            <button v-for="tile in group.tiles" :key="tile.key" class="launch-tile" :class="{ selected: selection === tile.key }" :data-tile="tile.key" :title="'app' in tile ? tile.label : tile.plugin.manifest.description" :disabled="busy" @focus="selected = tile.key" @click.stop="open(tile)" @contextmenu.prevent.stop="context(tile, $event)">
+              <template v-if="'app' in tile">
+                <img v-if="appIcons[tile.app.id]" class="launch-app-image" :src="appIcons[tile.app.id] ?? undefined" alt="" width="36" height="36" draggable="false" @error="appIcons[tile.app.id] = null" />
+                <span v-else class="launch-app-icon"><AppWindow :size="20" aria-hidden="true" /></span>
+              </template>
+              <img v-else :src="tile.plugin.iconUrl" alt="" width="36" height="36" />
+              <span>{{ tile.label }}</span>
+            </button>
+          </div>
+        </section>
+        <p v-if="query.trim() && appsLoading && !appTiles.length" class="quiet" role="status">正在读取本机应用…</p>
+        <p v-if="query.trim() && appsError" class="quiet" role="status">{{ appsError }} <button class="text-button" @click="refreshApps">重试</button></p>
+      </div>
+      <footer class="launch-footer">
+        <span v-if="error" role="alert" class="status-error">{{ error }}</span>
+        <template v-else>
+          <span class="launch-brand">WorkTool</span>
+          <div class="launch-shortcuts"><span><kbd>↑ ↓</kbd> 选中</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 返回</span></div>
+        </template>
+      </footer>
+      <div v-if="menu" ref="menuElement" class="launch-menu" role="group" aria-label="功能操作" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
+        <button :disabled="!state.connected" @click="pin(menu.tile)">{{ menu.tile.entry && saved(menu.tile.entry) ? '取消固定' : '固定功能' }}</button>
+        <button @click="open(menu.tile, true)">打开独立窗口</button>
+      </div>
+    </main>
+  </div>
 </template>
 
 <style scoped>
+.launch-clipboard-preview {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: min(42%, 225px);
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--wt-soft);
+  color: var(--wt-accent);
+  font: 12px/1.35 ui-monospace, monospace;
+}
+.launch-clipboard-preview svg { flex: none; }
+.launch-clipboard-preview span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .launch-app-image { object-fit: contain; }
 .launch-app-icon {
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
-  border-radius: 8px;
+  border-radius: 10px;
   background: var(--wt-soft);
   color: var(--wt-accent);
 }

@@ -7,13 +7,14 @@ import { extractCurlCredentials } from '../curl-headers'
 import { environmentLabel, queryEnvironment } from '../query-environment'
 import { studentApiRevision } from '../student-api-profile'
 
-withDefaults(defineProps<{ busy?: boolean; help?: string }>(), { busy: false, help: '与学生作答图查询共用当前环境的接口认证信息。' })
+const props = withDefaults(defineProps<{ busy?: boolean; help?: string }>(), { busy: false, help: '与学生作答图查询共用当前环境的接口认证信息。' })
 const emit = defineEmits<{ configured: [value: boolean]; loading: [value: boolean]; saving: [value: boolean] }>()
 const error = ref(''), notice = ref('')
 const configured = ref(false)
 const settingsOpen = ref(false)
 const credentialsLoading = ref(true)
 const saving = ref(false)
+const credentialsForm = ref<HTMLFormElement | null>(null)
 const token = ref('')
 const userId = ref('')
 const userType = ref('100')
@@ -45,12 +46,15 @@ async function curlClipboard(): Promise<void> {
     if (revision === profileRevision) curlText.value = text
   } catch (reason) { if (revision === profileRevision) curlFeedback.value = (reason as Error).message }
 }
-async function saveCredentials(): Promise<void> {
+async function saveCredentials(event?: KeyboardEvent): Promise<void> {
+  if (event && (event.isComposing || !(event.target instanceof HTMLInputElement))) return
+  if (saving.value || credentialsLoading.value || props.busy) return
   if (authMode.value === 'curl' && !curlValid.value) {
     const parsed = extractCurlCredentials(curlText.value)
     if (!parsed.ok) curlFeedback.value = parsed.error
     return
   }
+  if (!credentialsForm.value?.reportValidity()) return
   saving.value = true; error.value = ''; notice.value = ''
   emit('saving', true)
   try {
@@ -90,7 +94,7 @@ defineExpose({ ready: () => credentialsTask })
     <section v-if="settingsOpen" class="settings-card api-settings" aria-label="接口认证设置">
       <div class="section-title"><div><h2>{{ environmentLabel(queryEnvironment) }} · 接口认证</h2><p>两个环境的认证信息分别加密保存在当前电脑。过期后在这里更新。</p></div></div>
       <div class="auth-input-modes" role="group" aria-label="认证填写方式"><button type="button" :disabled="saving" :aria-pressed="authMode === 'manual'" :class="{ active: authMode === 'manual' }" @click="authMode = 'manual'">手动填写</button><button type="button" :disabled="saving" :aria-pressed="authMode === 'curl'" :class="{ active: authMode === 'curl' }" @click="authMode = 'curl'">粘贴 cURL</button></div>
-      <form @submit.prevent="saveCredentials">
+      <form ref="credentialsForm" @submit.prevent @keydown.enter="saveCredentials">
         <div v-if="authMode === 'curl'" class="curl-import">
           <div class="curl-heading"><span>自动提取 token、user_id、user_type 和 platform</span><button type="button" class="text-button" :disabled="saving" @click="curlClipboard"><Clipboard :size="14" />从剪贴板粘贴 cURL</button></div>
           <label class="field"><span>cURL 请求</span><textarea v-model="curlText" :disabled="saving" class="request-text" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" maxlength="262144" placeholder="粘贴从浏览器复制的 cURL 请求，支持 Bash、CMD 和 PowerShell 格式" /></label>
@@ -98,7 +102,7 @@ defineExpose({ ready: () => credentialsTask })
         </div>
         <label class="field"><span>接口令牌</span><input v-model="token" type="password" autocomplete="new-password" spellcheck="false" :placeholder="configured ? '已保存；留空保留原令牌' : '粘贴接口请求中的 token'" /><small>{{ authMode === 'curl' ? '以下字段来自 cURL 请求头，可修改后保存。' : '粘贴令牌后会自动识别用户编号和用户类型，也可以手动填写。' }}</small></label>
         <div class="form-grid credential-fields api-credential-fields"><label class="field"><span>用户编号</span><input v-model="userId" inputmode="numeric" placeholder="请求头中的 user_id" required /></label><label class="field"><span>用户类型</span><input v-model="userType" inputmode="numeric" placeholder="请求头中的 user_type" required /></label><label class="field"><span>platform <b>*</b></span><input v-model.trim="platform" :disabled="saving" inputmode="numeric" placeholder="请求头中的 platform，默认 4" required pattern="[0-9]{1,10}" maxlength="10" title="platform 必须是 1～10 位数字" /><small>按当前环境保存，接口请求使用已保存的值。</small></label></div>
-        <div class="form-actions"><button class="button primary" :disabled="saving || credentialsLoading || busy || (authMode === 'curl' && !curlValid)"><LoaderCircle v-if="saving" :size="15" class="spin" /><Save v-else :size="15" />保存认证信息</button></div>
+        <div class="form-actions"><button type="button" class="button primary" :disabled="saving || credentialsLoading || busy || (authMode === 'curl' && !curlValid)" @click="saveCredentials()"><LoaderCircle v-if="saving" :size="15" class="spin" /><Save v-else :size="15" />保存认证信息</button></div>
       </form>
     </section>
     <div v-if="error" class="inline-message error api-error" role="alert"><AlertCircle :size="16" /><pre>{{ error }}</pre></div>

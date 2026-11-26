@@ -1,0 +1,17 @@
+{
+  "id": "clipboard",
+  "name": "剪贴板",
+  "version": "1.2.0",
+  "minimumSdk": "1.0.0",
+  "description": "查找本机剪贴板历史，复制或粘贴回原应用",
+  "category": "效率工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": ["native.clipboard"],
+  "official": true,
+  "features": [
+    { "id": "history", "name": "剪贴板", "aliases": ["剪贴板历史", "复制记录", "clipboard"] },
+    { "id": "floating", "name": "悬浮剪贴板", "aliases": ["置顶剪贴板", "悬浮历史", "floating clipboard"] }
+  ]
+}

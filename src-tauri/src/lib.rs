@@ -1,5 +1,6 @@
 #[path = "../../plugins/authenticator/native/host.rs"]
 mod authenticator_commands;
+mod clipboard;
 mod commands;
 mod floating;
 mod installed_apps;
@@ -52,6 +53,7 @@ pub fn run() {
                 .unwrap_or(directory);
             app.manage(worker::Workers::new(directory.clone()));
             app.manage(registry::Registry::open(&directory).map_err(std::io::Error::other)?);
+            app.manage(clipboard::Service::new(directory.clone(), &app.config().identifier));
             app.manage(runtime::Runtimes::default());
             app.manage(installed_apps::InstalledApps::default());
             let local = LocalStore::open(directory).map_err(std::io::Error::other)?;
@@ -62,6 +64,7 @@ pub fn run() {
                 quitting: AtomicBool::new(false),
             });
             windows::setup(app, &preferences)?;
+            clipboard::start(app.handle());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -75,6 +78,9 @@ pub fn run() {
             installed_apps::open_installed_app,
             commands::favorite,
             commands::read_clipboard,
+            clipboard::clipboard_shortcuts,
+            clipboard::clipboard_settings,
+            clipboard::save_clipboard_shortcut,
             commands::save_preferences,
             windows::set_shortcut_recording,
             windows::open_management,
@@ -103,12 +109,16 @@ pub fn run() {
                     windows::stop_shortcut_recording(window.app_handle());
                 }
                 runtime::forget_window(window.app_handle(), window.label());
+                clipboard::forget(window.app_handle(), window.label());
             }
             // Use the event's focus state: querying native focus/minimization in
             // this callback can still return the old state during restoration.
             match event {
                 tauri::WindowEvent::Focused(active) => {
                     let _ = window.emit("window:activity", *active);
+                    if *active && runtime::is_floating_clipboard(window.app_handle(), window.label()) {
+                        clipboard::floating_focused(window.app_handle(), window.label());
+                    }
                 }
                 tauri::WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {
                     let _ = window.emit("window:activity", false);
@@ -125,6 +135,11 @@ pub fn run() {
                 if window.label() == "floating" {
                     windows::queue_snap(window.app_handle());
                 }
+            }
+            if matches!(event, tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) | tauri::WindowEvent::ScaleFactorChanged { .. })
+                && runtime::is_floating_clipboard(window.app_handle(), window.label())
+            {
+                clipboard::remember_bounds(window.app_handle(), window.label());
             }
         })
         .build(tauri::generate_context!())

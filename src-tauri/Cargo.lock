@@ -5591,7 +5591,9 @@ name = "worktool"
 version = "0.2.4"
 dependencies = [
  "aes-gcm",
+ "arboard",
  "base64 0.22.1",
+ "cc",
  "chrono",
  "core-foundation 0.10.1",
  "core-graphics",
