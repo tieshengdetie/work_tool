@@ -32,14 +32,29 @@ function report(result: AuthenticatorImportReport): boolean {
   return true
 }
 async function refresh(): Promise<void> {
-  if (disposed || !pageActive.value) return
+  if (disposed) return
   if (refreshing.value) { refreshAgain = true; return }
   refreshing.value = true
   try {
     const snapshot = unwrap(await desktop.authenticatorSnapshot())
-    if (!disposed && pageActive.value) { accounts.value = snapshot.accounts; migration.value = snapshot.migration ?? null; now.value = Date.now(); ready.value = true; error.value = ''; retryAfter = 0 }
-  } catch (reason) { if (!disposed) error.value = (reason as Error).message; retryAfter = Date.now() + 3000 }
-  finally { refreshing.value = false; if (refreshAgain) { refreshAgain = false; void refresh() } }
+    if (disposed) return
+    accounts.value = snapshot.accounts
+    migration.value = snapshot.migration ?? null
+    now.value = Date.now()
+    ready.value = true
+    error.value = ''
+    retryAfter = 0
+  } catch (reason) {
+    if (disposed) return
+    error.value = (reason as Error).message
+    retryAfter = Date.now() + 3000
+  } finally {
+    refreshing.value = false
+    if (refreshAgain) {
+      refreshAgain = false
+      void refresh()
+    }
+  }
 }
 async function open(type: typeof modal.value, account: AuthenticatorAccount | null = null): Promise<void> {
   formError.value = ''; selected.value = account; uri.value = ''; password.value = ''; confirmation.value = ''
@@ -107,17 +122,24 @@ async function copy(account: AuthenticatorAccount): Promise<void> {
   })
 }
 async function detach(): Promise<void> { await action(async () => { unwrap(await desktop.openPlugin('authenticator')) }) }
-function resume(): void { if (pageActive.value) { now.value = Date.now(); void refresh() } }
 function onCancel(event: Event): void { event.preventDefault(); close() }
-watch(pageActive, value => { if (value) resume() })
+watch(pageActive, active => {
+  if (active && !refreshing.value) void refresh()
+})
 useActiveInterval(() => {
   const clockJump = Math.abs(Date.now() - now.value - 250) > 1500
   now.value = Date.now()
-  if (clockJump || (now.value >= retryAfter && (!ready.value || accounts.value.some(a => a.validUntil <= now.value) || (migration.value && now.value >= migration.value.expiresAt)))) void refresh()
+  if (refreshing.value || now.value < retryAfter) return
+  const expired = accounts.value.some(account => account.validUntil <= now.value)
+    || (migration.value && now.value >= migration.value.expiresAt)
+  if (clockJump || !ready.value || expired) void refresh()
 }, 250)
 onMounted(() => {
-  void refresh()
-  stopChanged = desktop.onAuthenticatorChanged(() => { void refresh() })
+  // The initial vault read can finish while the workspace is still gaining focus.
+  if (!refreshing.value) void refresh()
+  stopChanged = desktop.onAuthenticatorChanged(() => {
+    if (pageActive.value) void refresh()
+  })
 })
 onUnmounted(() => { disposed = true; clearTimeout(toastTimer); clearTimeout(copyTimer); stopChanged?.(); form.secret = ''; uri.value = ''; password.value = ''; confirmation.value = '' })
 </script>

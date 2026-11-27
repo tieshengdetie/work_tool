@@ -1,7 +1,7 @@
 {
   "id": "authenticator",
   "name": "身份验证器",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimumSdk": "1.0.0",
   "description": "生成动态验证码，管理加密保险库与备份",
   "category": "安全工具",
