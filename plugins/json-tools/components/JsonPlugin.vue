@@ -1,12 +1,16 @@
 <script setup lang="ts">
+import { onUnmounted, ref } from 'vue'
 import JsonWorkbench from '../../sdk/components/JsonWorkbench.vue'
-import { workspace } from '../../sdk'
+import { subscribe, workspace } from '../../sdk'
+
 defineProps<{ input: string | null }>()
+const editor = ref<InstanceType<typeof JsonWorkbench>>()
+onUnmounted(subscribe('workspace.find', () => { void editor.value?.openSearch() }))
 </script>
 
 <template>
   <main class="plugin-page json-plugin-page" aria-label="JSON 工具">
-    <JsonWorkbench :initial-text="input ?? ''" @edit="workspace.dirty(true)" />
+    <JsonWorkbench ref="editor" :initial-text="input ?? ''" searchable @edit="workspace.dirty(true)" />
   </main>
 </template>
 

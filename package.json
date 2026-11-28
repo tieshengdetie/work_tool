@@ -1,6 +1,6 @@
 {
   "name": "worktool",
-  "version": "0.2.4",
+  "version": "0.2.9",
   "description": "个人跨平台桌面工具箱",
   "author": "WorkTool",
   "private": true,
@@ -13,7 +13,7 @@
     "preview": "vite preview --host 127.0.0.1",
     "typecheck": "vue-tsc --noEmit",
     "test": "vitest run --config vitest.config.ts",
-    "test:rust": "npm run plugins:official && cargo test --manifest-path src-tauri/Cargo.toml && cargo test --locked --target-dir .worktool-packages/workers-target --manifest-path plugins/authenticator/native/Cargo.toml && cargo test --locked --target-dir .worktool-packages/workers-target --manifest-path plugins/question-lookup/native/Cargo.toml",
+    "test:rust": "npm run plugins:official && cargo test --manifest-path src-tauri/Cargo.toml && cargo test --locked --target-dir .worktool-packages/workers-target --manifest-path plugins/authenticator/native/Cargo.toml && cargo test --locked --target-dir .worktool-packages/workers-target --manifest-path plugins/question-lookup/native/Cargo.toml && cargo test --locked --target-dir .worktool-packages/workers-target --manifest-path plugins/weather/native/Cargo.toml",
     "build": "npm run typecheck && npm run plugins:official && vite build",
     "tauri": "tauri",
     "pack": "tauri build --no-bundle",

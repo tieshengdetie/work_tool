@@ -5,6 +5,7 @@
 body { color: var(--wt-ink); background: var(--wt-paper); }
 button:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--wt-accent); outline-offset: 2px; }
 html.launcher-root, .launcher-body, .launcher-body #app { background: transparent !important; overflow: hidden; }
+html.screenshot-root, .screenshot-body, .screenshot-body #app { background: transparent; overflow: hidden; }
 .wt-symbol { display: block; width: 35px; height: 35px; flex: none; }
 .muted, .quiet { color: var(--wt-muted); }
 .quiet { padding: 9px 0; font-size: 13px; }

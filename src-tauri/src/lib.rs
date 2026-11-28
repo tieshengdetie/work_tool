@@ -16,6 +16,7 @@ mod question_endpoints;
 mod question_host;
 mod registry;
 mod runtime;
+mod screenshot;
 mod shortcut_tap;
 mod windows;
 mod worker;
@@ -54,6 +55,8 @@ pub fn run() {
             app.manage(worker::Workers::new(directory.clone()));
             app.manage(registry::Registry::open(&directory).map_err(std::io::Error::other)?);
             app.manage(clipboard::Service::new(directory.clone(), &app.config().identifier));
+            app.manage(screenshot::Service::default());
+            app.manage(screenshot::shortcut::Store::open(&directory));
             app.manage(runtime::Runtimes::default());
             app.manage(installed_apps::InstalledApps::default());
             let local = LocalStore::open(directory).map_err(std::io::Error::other)?;
@@ -65,6 +68,8 @@ pub fn run() {
             });
             windows::setup(app, &preferences)?;
             clipboard::start(app.handle());
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move { screenshot::installation_changed(&handle).await; });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -81,6 +86,10 @@ pub fn run() {
             clipboard::clipboard_shortcuts,
             clipboard::clipboard_settings,
             clipboard::save_clipboard_shortcut,
+            screenshot::shortcut::screenshot_shortcut,
+            screenshot::shortcut::save_screenshot_shortcut,
+            screenshot::screenshot_read,
+            screenshot::screenshot_submit,
             commands::save_preferences,
             windows::set_shortcut_recording,
             windows::open_management,
@@ -110,6 +119,7 @@ pub fn run() {
                 }
                 runtime::forget_window(window.app_handle(), window.label());
                 clipboard::forget(window.app_handle(), window.label());
+                screenshot::forget_window(window.app_handle(), window.label());
             }
             // Use the event's focus state: querying native focus/minimization in
             // this callback can still return the old state during restoration.

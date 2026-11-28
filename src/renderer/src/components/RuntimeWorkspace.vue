@@ -11,6 +11,7 @@ import { reason, type Initialization } from '../extensions'
 const runtime = ref<Initialization>(), frame = ref<HTMLIFrameElement>(), error = ref('')
 const loading = ref(true), dirty = ref(false), menu = ref(false), confirmClose = ref(false)
 const changingWindow = ref(false)
+const screenshot = new URLSearchParams(location.search).get('view') === 'screenshot'
 const feature = computed(() => runtime.value?.manifest.features.find(item => item.id === runtime.value?.feature))
 let port: MessagePort | undefined, initialized = false, pending = 0
 let activity = true
@@ -63,9 +64,9 @@ function connect(event: MessageEvent) {
     if (!Number.isSafeInteger(data?.id) || typeof data.operation !== 'string' || data.operation.length > 80 || pending >= 12) return
     pending++
     try {
-      const value = await invoke('runtime_request', { operation: data.operation, args: data.args ?? {} })
+      const value = await dispatch(data)
       if (data.operation === 'workspace.dirty') dirty.value = data.args.dirty === true
-      port?.postMessage({ id: data.id, result: { ok: true, data: value } })
+      port?.postMessage({ id: data.id, result: { ok: true, data: value } }, value instanceof ArrayBuffer ? [value] : [])
     } catch (failure) { port?.postMessage({ id: data.id, result: { ok: false, error: reason(failure) } }) }
     finally { pending-- }
   }
@@ -77,14 +78,71 @@ function connect(event: MessageEvent) {
   frame.value.contentWindow.postMessage({ type: 'worktool:connect', version: 1, activation: { feature: runtime.value.feature, input: runtime.value.input, legacyEnvironment } }, '*', [channel.port2])
   runtime.value.input = null
 }
+function dispatch(data: { operation: string; args?: Record<string, unknown>; bytes?: unknown }): Promise<unknown> {
+  const { operation, args = {}, bytes } = data
+  if (screenshot) {
+    const prefix = 'native.screenshot.'
+    if (runtime.value?.manifest.id !== 'screenshot' || !operation.startsWith(prefix)) throw new Error('当前窗口无权执行此操作')
+    const action = operation.slice(prefix.length)
+    if (action === 'frame') return invoke<ArrayBuffer>('screenshot_read', { session: args.session })
+    if (action === 'copy' || action === 'save' || action === 'pin') {
+      if (!(bytes instanceof ArrayBuffer) || typeof args.session !== 'string' || !args.rect) throw new Error('截图成品参数无效')
+      return invoke<boolean>('screenshot_submit', bytes, { headers: {
+        'worktool-screenshot-operation': action,
+        'worktool-screenshot-session': args.session,
+        'worktool-screenshot-rect': JSON.stringify(args.rect),
+      } })
+    }
+  }
+  return invoke('runtime_request', { operation, args })
+}
 function key(event: KeyboardEvent) {
   if (event.key !== 'Escape') return
   if (confirmClose.value) confirmClose.value = false
   else if (menu.value) menu.value = false
   else if (runtime.value) void action('back')
 }
+function focusScreenshot() {
+  if (frame.value && document.activeElement !== frame.value) frame.value.focus()
+}
+function screenshotKey(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.isComposing || event.key !== 'Escape' || !port) return
+  event.preventDefault()
+  notify('screenshot:escape')
+}
+function findInJsonEditor(event: KeyboardEvent) {
+  if (runtime.value?.manifest.id !== 'json-tools' || loading.value || !port || confirmClose.value) return
+  if (event.defaultPrevented || event.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'f') return
+  event.preventDefault()
+  frame.value?.focus()
+  notify('workspace.find')
+}
 onMounted(async () => {
   window.addEventListener('message', connect)
+  if (screenshot) {
+    try {
+      const initialization = await invoke<Initialization>('runtime_initialize')
+      if (initialization.feature === 'capture') {
+        const webview = getCurrentWebviewWindow()
+        const listeners = await Promise.all([
+          webview.listen<[number, number] | null>('screenshot:cursor', ({ payload }) => notify('screenshot:cursor', payload)),
+          webview.listen<boolean>('screenshot:selection-lock', ({ payload }) => notify('screenshot:selection-lock', payload)),
+          webview.listen('screenshot:focus', () => {
+            focusScreenshot()
+            notify('screenshot:focus')
+          }),
+        ])
+        stops.push(...listeners)
+        window.addEventListener('focus', focusScreenshot)
+        window.addEventListener('keydown', screenshotKey)
+      }
+      runtime.value = initialization
+      await nextTick()
+      if (initialization.feature === 'capture') focusScreenshot()
+    } catch (failure) { error.value = reason(failure) }
+    return
+  }
+  window.addEventListener('keydown', findInJsonEditor)
   try {
     stops.push(desktop.onChanged(() => notify('app:changed')))
     stops.push(desktop.onWindowActivity(active => { activity = active; notify('window:activity', active) }))
@@ -109,12 +167,18 @@ onMounted(async () => {
   await nextTick()
   await action('shell-ready')
 })
-onUnmounted(() => { window.removeEventListener('message', connect); port?.close(); clearTimeout(timeout); stops.forEach(stop => stop()) })
+onUnmounted(() => {
+  window.removeEventListener('message', connect)
+  window.removeEventListener('keydown', findInJsonEditor)
+  window.removeEventListener('focus', focusScreenshot)
+  window.removeEventListener('keydown', screenshotKey)
+  port?.close(); clearTimeout(timeout); stops.forEach(stop => stop())
+})
 </script>
 
 <template>
-  <main class="runtime-shell" @keydown="key">
-    <header class="runtime-bar">
+  <main class="runtime-shell" :class="{ 'runtime-screenshot': screenshot }" @keydown="!screenshot && key($event)">
+    <header v-if="!screenshot" class="runtime-bar">
       <button class="icon-button" title="返回启动器" aria-label="返回启动器" :disabled="!runtime" @click="action('back')"><ArrowLeft :size="18" /></button>
       <div class="runtime-title" :title="runtime?.detached ? '双击最大化或还原' : '双击分离并最大化'" @dblclick="action('toggle-maximize')">
         <img v-if="runtime" :src="runtime.iconUrl" width="29" height="29" alt="" draggable="false" />
@@ -134,7 +198,7 @@ onUnmounted(() => { window.removeEventListener('message', connect); port?.close(
       </div>
     </header>
     <p v-if="error" class="workspace-status status-error" role="alert">{{ error }}</p>
-    <p v-else-if="loading" class="workspace-status" role="status">正在启动插件…</p>
+    <p v-else-if="loading && !screenshot" class="workspace-status" role="status">正在启动插件…</p>
     <div v-if="confirmClose" class="wt-dialog-backdrop" @click.self="confirmClose = false">
       <section class="wt-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">
         <h2 id="close-title">关闭工作区？</h2><p>本次未保存的内容将丢弃。</p>
@@ -144,3 +208,8 @@ onUnmounted(() => { window.removeEventListener('message', connect); port?.close(
     <iframe v-if="runtime" ref="frame" :src="runtime.url" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; geolocation 'none'" :title="runtime.manifest.name" />
   </main>
 </template>
+
+<style scoped>
+.runtime-screenshot { position: fixed; inset: 0; height: auto; overflow: hidden; background: transparent; }
+.runtime-screenshot iframe { display: block; height: 100%; }
+</style>

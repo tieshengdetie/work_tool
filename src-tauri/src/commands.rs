@@ -201,6 +201,9 @@ pub async fn save_preferences(
     if crate::clipboard::conflicts_with_launcher(&app, next_shortcut) {
         return Err("组合键与剪贴板快捷键冲突".into());
     }
+    if crate::screenshot::conflicts(&app, next_shortcut) {
+        return Err("组合键与截图快捷键冲突".into());
+    }
     let old_shortcut = crate::windows::parse_shortcut(&old.shortcut).ok();
     // Compare parsed combinations, not aliases such as CommandOrControl and Control.
     // Retry registration when the saved shortcut failed to register at startup.

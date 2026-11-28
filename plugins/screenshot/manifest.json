@@ -1,0 +1,26 @@
+{
+  "id": "screenshot",
+  "name": "截图",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "框选屏幕画面，标注、遮挡、复制、保存或置顶",
+  "category": "效率工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": [
+    "native.screenshot"
+  ],
+  "official": true,
+  "features": [
+    {
+      "id": "capture",
+      "name": "截图",
+      "aliases": [
+        "screenshot",
+        "屏幕截图",
+        "屏幕捕获"
+      ]
+    }
+  ]
+}

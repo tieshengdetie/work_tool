@@ -48,6 +48,9 @@ pub struct Runtimes {
     lifecycle: tokio::sync::Mutex<()>,
 }
 impl Runtimes {
+    pub(crate) fn lifecycle(&self) -> &tokio::sync::Mutex<()> {
+        &self.lifecycle
+    }
     pub fn count(&self, id: &str) -> usize {
         self.instances
             .lock()
@@ -140,11 +143,7 @@ pub async fn launch(
         let _ = commands::record(app.clone(), window, app.state(), key).await;
         return Ok(());
     }
-    let token: String = rand::thread_rng()
-        .sample_iter(Alphanumeric)
-        .take(40)
-        .map(char::from)
-        .collect();
+    let token = token();
     let label = format!("plugin-{token}");
     let title = format!("{} · WorkTool", if floating_clipboard { &feature.name } else { &package.manifest.name });
     let (shell_ready, shell_rendered) = oneshot::channel();
@@ -155,7 +154,7 @@ pub async fn launch(
             package,
             from_input: input.is_some(),
             input,
-            token,
+            token: token.clone(),
             detached,
             pinned: floating_clipboard,
             floating_clipboard,
@@ -167,7 +166,7 @@ pub async fn launch(
         let window =
             windows::build(app, &label, "view=plugin", false).map_err(|e| e.to_string())?;
         #[cfg(windows)]
-        if let Err(error) = restrict_frames(&window, &label) {
+        if let Err(error) = restrict_frames(&window, &token) {
             let _ = window.destroy();
             return Err(error);
         }
@@ -287,9 +286,8 @@ fn show_floating_clipboard(window: &WebviewWindow) -> tauri::Result<()> {
 }
 
 #[cfg(windows)]
-fn restrict_frames(window: &WebviewWindow, label: &str) -> AppResult<()> {
+pub(crate) fn restrict_frames(window: &WebviewWindow, token: &str) -> AppResult<()> {
     use webview2_com::{take_pwstr, NavigationStartingEventHandler};
-    let token = label.strip_prefix("plugin-").ok_or("工作区标识无效")?;
     let expected = format!("http://wtplugin.localhost/{token}/index.html");
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
     window
@@ -316,6 +314,24 @@ fn restrict_frames(window: &WebviewWindow, label: &str) -> AppResult<()> {
     receiver
         .recv_timeout(std::time::Duration::from_secs(3))
         .map_err(|_| "无法初始化 WebView2 页面隔离")?
+}
+
+pub(crate) fn token() -> String {
+    rand::thread_rng().sample_iter(Alphanumeric).take(40).map(char::from).collect()
+}
+
+pub(crate) fn bind_screenshot(app: &AppHandle, label: &str, token: String, package: Arc<Package>, feature: &str) {
+    app.state::<Runtimes>().instances.lock().unwrap().insert(label.into(), Instance {
+        package, feature: feature.into(), token, input: None, detached: true,
+        pinned: true, floating_clipboard: false, dirty: false, from_input: false, shell_ready: None,
+    });
+}
+
+pub(crate) fn require_screenshot(app: &AppHandle, label: &str) -> AppResult<Arc<Package>> {
+    app.state::<Runtimes>().instances.lock().unwrap().get(label)
+        .filter(|item| crate::screenshot::authorized(&item.package))
+        .map(|item| item.package.clone())
+        .ok_or_else(|| "当前窗口无权访问截图".into())
 }
 
 pub fn forget_window(app: &AppHandle, label: &str) {
@@ -472,7 +488,7 @@ pub fn protocol(
                 .replace("\r\n", "\n")
                 .replace('\r', "\n");
             let script = escape_html_end(&script, "script");
-            let script = if package.official && package.manifest.id != crate::clipboard::ID {
+            let script = if package.official && !matches!(package.manifest.id.as_str(), crate::clipboard::ID | crate::screenshot::ID) {
                 format!("{}\n{script}", include_str!("workspace-double-tap.js"))
             } else {
                 script
@@ -681,6 +697,12 @@ async fn native(
     args: Value,
 ) -> AppResult<Value> {
     match operation {
+        operation if operation.starts_with("native.screenshot.") => {
+            if !crate::screenshot::authorized(package) {
+                return Err("当前插件无权访问截图".into());
+            }
+            crate::screenshot::request(&app, &window, &operation["native.screenshot.".len()..], args).await
+        }
         operation if operation.starts_with("native.clipboard.") => {
             if !package.official || package.manifest.id != crate::clipboard::ID {
                 return Err("当前插件无权访问剪贴板历史".into());

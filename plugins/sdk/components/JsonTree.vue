@@ -2,6 +2,8 @@
 import { computed, nextTick, ref } from 'vue'
 import { ChevronDown, ChevronRight } from '@lucide/vue'
 import { JsonNumber } from '../json-document'
+import type { SearchMatch, SearchTarget } from '../json-search'
+import JsonSearchHighlights from './JsonSearchHighlights.vue'
 
 type JsonLine = {
   number: number
@@ -20,7 +22,13 @@ type JsonLine = {
   path?: string[]
 }
 
-const props = defineProps<{ value: unknown; wrap?: boolean; editable?: boolean }>()
+const props = defineProps<{
+  value: unknown
+  wrap?: boolean
+  editable?: boolean
+  searchMatches?: ReadonlyMap<string, SearchMatch[]>
+  currentMatch?: number
+}>()
 const emit = defineEmits<{
   preview: [event: MouseEvent, value: unknown, key: string]
   leave: []
@@ -41,32 +49,31 @@ function countExpandedLines(value: unknown): number {
   return 2 + entriesOf(value).reduce((total, [, child]) => total + countExpandedLines(child), 0)
 }
 
-function buildLines(value: unknown): JsonLine[] {
+function buildLines(value: unknown, folds?: ReadonlySet<string>): JsonLine[] {
   const output: JsonLine[] = []
   const counter = { value: 1 }
 
   function visit(
     current: unknown,
     depth: number,
-    path: string,
+    path: string[],
     label: string | undefined,
     parentIsArray: boolean,
     inheritedFieldKey: string,
     isLast: boolean,
   ): void {
     const fieldKey = label ?? inheritedFieldKey
-    const comma = path !== 'root' && !isLast
+    const comma = path.length > 0 && !isLast
     if (!isContainer(current)) {
-      output.push({ number: counter.value, depth, kind: 'primitive', label, value: current, fieldKey, comma, arrayItem: parentIsArray, path: path === 'root' ? [] : path.split('.').slice(1) })
+      output.push({ number: counter.value, depth, kind: 'primitive', label, value: current, fieldKey, comma, arrayItem: parentIsArray, path })
       counter.value += 1
       return
     }
 
     const entries = entriesOf(current)
     const array = Array.isArray(current)
-    const nodeId = path
-    const collapsed = collapsedPaths.value.has(nodeId)
-    const totalLines = countExpandedLines(current)
+    const nodeId = JSON.stringify(path)
+    const collapsed = folds?.has(nodeId)
     output.push({
       number: counter.value,
       depth,
@@ -81,28 +88,49 @@ function buildLines(value: unknown): JsonLine[] {
       comma,
       arrayItem: parentIsArray,
       value: current,
-      path: path === 'root' ? [] : path.split('.').slice(1),
+      path,
     })
 
     if (collapsed) {
       // 保持后续行号与完整 JSON 文本一致，即使中间节点已经折叠。
-      counter.value += totalLines
+      counter.value += countExpandedLines(current)
       return
     }
 
     counter.value += 1
     entries.forEach(([key, child], index) => {
-      visit(child, depth + 1, `${path}.${key}`, array ? undefined : key, array, label ?? inheritedFieldKey, index === entries.length - 1)
+      visit(child, depth + 1, [...path, key], array ? undefined : key, array, label ?? inheritedFieldKey, index === entries.length - 1)
     })
     output.push({ number: counter.value, depth, kind: 'close', closing: array ? ']' : '}', fieldKey, comma })
     counter.value += 1
   }
 
-  visit(value, 0, 'root', undefined, false, '', true)
+  visit(value, 0, [], undefined, false, '', true)
   return output
 }
 
-const lines = computed(() => buildLines(props.value))
+const lines = computed(() => buildLines(props.value, collapsedPaths.value))
+
+function tokenId(line: JsonLine, kind: 'key' | 'value'): string {
+  return JSON.stringify([kind, ...(line.path ?? [])])
+}
+
+const searchTargets = computed(() => {
+  const targets: SearchTarget[] = []
+  for (const line of buildLines(props.value)) {
+    if (line.label !== undefined) targets.push({ id: tokenId(line, 'key'), text: JSON.stringify(line.label), path: line.path })
+    if (line.kind === 'primitive') targets.push({ id: tokenId(line, 'value'), text: primitive(line.value), path: line.path })
+  }
+  return targets
+})
+
+function revealPath(path: string[]): void {
+  const next = new Set(collapsedPaths.value)
+  for (let depth = 0; depth < path.length; depth++) next.delete(JSON.stringify(path.slice(0, depth)))
+  if (next.size !== collapsedPaths.value.size) collapsedPaths.value = next
+}
+
+defineExpose({ searchTargets, revealPath })
 
 function toggle(path: string): void {
   const next = new Set(collapsedPaths.value)
@@ -125,8 +153,8 @@ function valueType(value: unknown): string {
 }
 
 function editValue(line: JsonLine, event: Event): void {
-  const target = event.currentTarget as HTMLElement
-  emit('edit', line.path ?? [], target.textContent ?? '', valueType(line.value))
+  const raw = (event.currentTarget as HTMLElement).textContent ?? ''
+  if (raw !== primitive(line.value)) emit('edit', line.path ?? [], raw, valueType(line.value))
 }
 
 function finishEdit(event: KeyboardEvent, line: JsonLine): void {
@@ -146,8 +174,8 @@ function finishKey(event: KeyboardEvent): void {
 }
 
 function renameKey(line: JsonLine, event: Event): void {
-  const target = event.currentTarget as HTMLElement
-  emit('rename', line.path ?? [], target.textContent ?? '')
+  const raw = (event.currentTarget as HTMLElement).textContent ?? ''
+  if (raw !== JSON.stringify(line.label)) emit('rename', line.path ?? [], raw)
 }
 
 function samePath(left: string[], right: string[]): boolean { return left.length === right.length && left.every((part, index) => part === right[index]) }
@@ -170,11 +198,6 @@ function pendingBlur(): void {
 
 function previewImage(event: MouseEvent, line: JsonLine): void {
   if (imageValue(line.value, line.fieldKey)) emit('preview', event, line.value, line.fieldKey || '图片')
-}
-
-function keyText(line: JsonLine): string {
-  if (line.label === undefined || line.arrayItem) return ''
-  return `${JSON.stringify(line.label)}:`
 }
 
 function imageValue(value: unknown, key: string): boolean {
@@ -202,8 +225,14 @@ function imageValue(value: unknown, key: string): boolean {
       </button>
 
       <div class="json-code-content" :style="{ paddingLeft: `${line.depth * 18}px` }">
+        <span v-if="line.label !== undefined" class="json-syntax-key">
+          <span v-if="props.editable" class="json-search-token">
+            <span class="json-editable-key" :data-search-token="tokenId(line, 'key')" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event)">{{ JSON.stringify(line.label) }}</span>
+            <JsonSearchHighlights v-if="searchMatches?.has(tokenId(line, 'key'))" :text="JSON.stringify(line.label)" :matches="searchMatches.get(tokenId(line, 'key'))!" :current="currentMatch ?? -1" />
+          </span>
+          <template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span>
+        </span>
         <template v-if="line.kind === 'container'">
-          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
           <span class="json-syntax-punctuation">{{ line.opening }}</span>
           <template v-if="line.collapsed">
             <span class="json-syntax-folded"> … {{ line.itemCount }} 项 </span>
@@ -217,8 +246,10 @@ function imageValue(value: unknown, key: string): boolean {
         </template>
 
         <template v-else>
-          <span v-if="keyText(line)" class="json-syntax-key"><span v-if="props.editable" class="json-editable-key" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑字段名 ${line.label}`" @blur="renameKey(line, $event)" @keydown="finishKey($event)">{{ JSON.stringify(line.label) }}</span><template v-else>{{ JSON.stringify(line.label) }}</template><span class="json-syntax-colon">:</span></span>
-          <span v-if="props.editable" class="json-editable-value" :class="[`json-type-${valueType(line.value)}`, { 'json-editable-image': imageValue(line.value, line.fieldKey) }]" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑 ${line.fieldKey || '值'}`" @blur="editValue(line, $event)" @keydown="finishEdit($event, line)" @mouseenter="previewImage($event, line)" @mouseleave="emit('leave')">{{ primitive(line.value) }}</span>
+          <span v-if="props.editable" class="json-search-token value-token">
+            <span class="json-editable-value" :class="[`json-type-${valueType(line.value)}`, { 'json-editable-image': imageValue(line.value, line.fieldKey) }]" :data-search-token="tokenId(line, 'value')" contenteditable="true" spellcheck="false" role="textbox" :aria-label="`编辑 ${line.fieldKey || '值'}`" @blur="editValue(line, $event)" @keydown="finishEdit($event, line)" @mouseenter="previewImage($event, line)" @mouseleave="emit('leave')">{{ primitive(line.value) }}</span>
+            <JsonSearchHighlights v-if="searchMatches?.has(tokenId(line, 'value'))" :text="primitive(line.value)" :matches="searchMatches.get(tokenId(line, 'value'))!" :current="currentMatch ?? -1" />
+          </span>
           <span
             v-else-if="imageValue(line.value, line.fieldKey)"
             class="json-syntax-value json-syntax-image"
@@ -351,6 +382,9 @@ function imageValue(value: unknown, key: string): boolean {
 .json-editable-key { display: inline-block; border-bottom: 1px solid transparent; outline: 0; }
 .json-editable-key:focus { border-bottom-color: #d58b98; background: #fff3f4; }
 .json-pending-key, .json-pending-value { min-width: 1ch; }
+.json-search-token { position: relative; isolation: isolate; display: inline-block; }
+.json-search-token > .json-search-highlights { position: absolute; z-index: -1; inset: 0; white-space: pre; }
+.value-token > .json-search-highlights { padding-inline: 1px; }
 
 .json-editable-value.json-type-string { color: #0068c9; }
 .json-editable-value.json-type-number { color: #1264a5; }

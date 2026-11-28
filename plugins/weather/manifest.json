@@ -1,0 +1,17 @@
+{
+  "id": "weather",
+  "name": "天气",
+  "version": "2.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "和风天气实况、逐小时和 10 天预报，支持高德定位",
+  "category": "生活工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "official": true,
+  "permissions": ["storage", "worker"],
+  "worker": { "protocol": 1, "binary": "worktool-weather-worker" },
+  "features": [
+    { "id": "weather", "name": "天气", "aliases": ["天气预报", "weather"] }
+  ]
+}

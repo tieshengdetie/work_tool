@@ -1028,6 +1028,7 @@ pub async fn save_clipboard_shortcut(
     if let Some(shortcut) = shortcut {
         if Some(shortcut) == other
             || windows::parse_shortcut(&launcher).ok() == Some(shortcut)
+            || crate::screenshot::conflicts(&app, shortcut)
             || (Some(shortcut) != own && app.global_shortcut().is_registered(shortcut))
         {
             return Err("组合键与 WorkTool 中的其他快捷键冲突".into());

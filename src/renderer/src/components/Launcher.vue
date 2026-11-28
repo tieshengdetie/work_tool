@@ -40,11 +40,13 @@ watch(appTiles, (tiles, _, onCleanup) => {
   const ids = tiles.map(({ app }) => app.id).filter(id => appIcons.value[id] === undefined)
   if (!ids.length) return
   let cancelled = false
+  const snapshot = localApps.value
   const loadIcons = async () => {
     for (let start = 0; start < ids.length && !cancelled; start += APP_ICON_BATCH_SIZE) {
-      const batch = ids.slice(start, start + APP_ICON_BATCH_SIZE)
-      const icons = await installedApps.icons(batch).catch(() => ({} as Record<string, string>))
-      if (cancelled) return
+      const batch = ids.slice(start, start + APP_ICON_BATCH_SIZE).filter(id => appIcons.value[id] === undefined)
+      if (!batch.length) continue
+      const icons = await installedApps.icons(batch).catch(() => undefined)
+      if (!icons || snapshot !== localApps.value) return
       for (const id of batch) appIcons.value[id] = icons[id] ?? null
     }
   }

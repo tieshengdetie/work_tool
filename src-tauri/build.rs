@@ -3,10 +3,12 @@ use std::{env, fs, path::PathBuf, process::Command};
 fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
         println!("cargo:rerun-if-changed=src/clipboard/macos.m");
+        println!("cargo:rerun-if-changed=src/screenshot/macos.m");
         println!("cargo:rustc-link-lib=framework=AppKit");
         println!("cargo:rustc-link-lib=framework=ApplicationServices");
         cc::Build::new()
             .file("src/clipboard/macos.m")
+            .file("src/screenshot/macos.m")
             .flag("-fobjc-arc")
             .compile("worktool_clipboard_macos");
     }
@@ -46,6 +48,10 @@ fn main() {
         "clipboard_shortcuts",
         "clipboard_settings",
         "save_clipboard_shortcut",
+        "screenshot_shortcut",
+        "save_screenshot_shortcut",
+        "screenshot_read",
+        "screenshot_submit",
         "drag_end",
         "drag_start",
         "favorite",

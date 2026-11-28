@@ -31,12 +31,20 @@ const clipboardShortcutError = ref('')
 const keepClipboardFavorites = ref(true)
 const clipboardInputs = [{id:'history', label:'打开「剪贴板」'}, {id:'floating', label:'打开「悬浮剪贴板」'}] as const
 const clipboardEnabled = computed(() => list.value.some(item => item.manifest.id === 'clipboard' && item.installed && item.enabled))
+const screenshotEnabled = computed(() => list.value.some(item => item.manifest.id === 'screenshot' && item.installed && item.enabled))
+type ScreenshotShortcut = { value: string | null; error: string }
+const screenshotShortcut = ref<ScreenshotShortcut>({ value: null, error: '' })
 const shortcutRecording = ref(false)
 const stops: (() => void)[] = []
 let shortcutRecordingTask: Promise<void> = Promise.resolve()
 let loadedPreferences = false, revision = 0
 watch([clipboardEnabled, page, settingsTab], ([enabled, currentPage, tab]) => {
   if (enabled && currentPage === 'settings' && tab === 'clipboard') void readClipboardSettings()
+}, { immediate: true })
+watch([screenshotEnabled, page, settingsTab], async ([enabled, currentPage, tab]) => {
+  if (!enabled || currentPage !== 'settings' || tab !== 'screenshot') return
+  try { screenshotShortcut.value = await invoke<ScreenshotShortcut>('screenshot_shortcut') }
+  catch (error) { failure.value = reason(error) }
 }, { immediate: true })
 async function readClipboardSettings() {
   try {
@@ -102,7 +110,13 @@ function captureShortcut(event: KeyboardEvent): void {
 function setCapturedShortcut(input: HTMLInputElement, combination: string) {
   const feature = input.dataset.clipboardShortcut
   if (feature === 'history' || feature === 'floating') saveClipboardShortcut(feature, combination)
+  else if (input.dataset.screenshotShortcut !== undefined) saveScreenshotShortcut(combination)
   else localForm.shortcut = combination
+}
+function saveScreenshotShortcut(value: string | null) {
+  void run(async () => {
+    screenshotShortcut.value = await invoke<ScreenshotShortcut>('save_screenshot_shortcut', { value })
+  }, value ? '截图快捷键已保存' : '截图快捷键已清除')
 }
 function saveClipboardShortcut(feature: 'history' | 'floating', value: string | null) {
   void run(async () => {
@@ -172,6 +186,7 @@ const permissionNames: Record<string, string> = {
   'native.authenticator': '加密保险库、凭据库和文件选择', 'files.readText': '选择并读取文本文件', worker: '平台工作进程',
   'native.question': '题目接口与分环境地址', 'images.remote': '加载外部图片',
   'native.clipboard': '后台剪贴板历史、原生粘贴和拖拽',
+  'native.screenshot': '采集显示器画面，复制、保存和置顶截图',
 }
 function install(item: Listing) {
   void run(async () => {
@@ -278,8 +293,9 @@ onUnmounted(() => {
       <aside class="manager-side settings-side"><h2>宿主设置</h2>
         <button :class="{ selected: settingsTab === 'general' }" @click="settingsTab = 'general'"><Keyboard :size="17" />桌面与快捷键</button>
         <button :class="{ selected: settingsTab === 'storage' }" @click="settingsTab = 'storage'"><HardDrive :size="17" />本机存储</button>
-        <h2 v-if="clipboardEnabled || installed.some(item => item.manifest.id === 'question-lookup')">插件设置</h2>
+        <h2 v-if="clipboardEnabled || screenshotEnabled || installed.some(item => item.manifest.id === 'question-lookup')">插件设置</h2>
         <button v-if="clipboardEnabled" :class="{ selected: settingsTab === 'clipboard' }" @click="settingsTab = 'clipboard'">剪贴板</button>
+        <button v-if="screenshotEnabled" :class="{ selected: settingsTab === 'screenshot' }" @click="settingsTab = 'screenshot'">截图</button>
         <button v-if="installed.some(item => item.manifest.id === 'question-lookup')" :class="{ selected: settingsTab === 'question-lookup' }" @click="settingsTab = 'question-lookup'">题目数据查询</button>
       </aside>
       <section class="manager-content">
@@ -340,6 +356,18 @@ onUnmounted(() => {
             <label class="settings-line">清空时保留收藏<input v-model="keepClipboardFavorites" type="checkbox" /></label>
             <button class="button secondary" :disabled="busy" @click="askClearClipboard">清空历史…</button>
           </div>
+        </template>
+        <template v-else-if="settingsTab === 'screenshot'">
+          <header class="manager-heading"><h1>截图</h1></header>
+          <section v-if="screenshotEnabled" class="settings-lines" aria-label="截图快捷键设置">
+            <div class="settings-line">
+              <label for="screenshot-shortcut"><strong>全局截图快捷键</strong><small>点击输入框后按下组合键，立即保存</small></label>
+              <input id="screenshot-shortcut" data-screenshot-shortcut :value="formatShortcut(screenshotShortcut.value || '')"
+                placeholder="未设置" readonly @focus="focusShortcut" @blur="blurShortcut" @keydown="captureShortcut" />
+              <button class="button secondary" :disabled="busy || !screenshotShortcut.value" @click="saveScreenshotShortcut(null)">清除</button>
+            </div>
+            <p v-if="screenshotShortcut.error" class="quiet status-error" role="alert">{{ screenshotShortcut.error }}</p>
+          </section>
         </template>
         <template v-else-if="settingsTab === 'storage'">
           <header class="manager-heading"><h1>本机存储</h1></header>

@@ -25,7 +25,7 @@ window.addEventListener('message', attach)
 if (window !== parent) parent.postMessage({ type: 'worktool:hello', version: 1 }, '*')
 
 export async function activation(): Promise<Activation> { return (await connection).activation }
-export async function request<T>(operation: string, args: Record<string, unknown> = {}): Promise<Result<T>> {
+export async function request<T>(operation: string, args: Record<string, unknown> = {}, bytes?: ArrayBuffer): Promise<Result<T>> {
   const { port } = await connection
   const id = ++sequence
   return new Promise(resolve => {
@@ -36,7 +36,7 @@ export async function request<T>(operation: string, args: Record<string, unknown
     }
     const timeout = setTimeout(() => finish({ ok: false, error: '宿主响应超时' }), 195_000)
     callbacks.set(id, finish)
-    try { port.postMessage({ id, operation, args }) }
+    try { port.postMessage({ id, operation, args, bytes }, bytes ? [bytes] : []) }
     catch { finish({ ok: false, error: '请求无法传送给宿主' }) }
   })
 }

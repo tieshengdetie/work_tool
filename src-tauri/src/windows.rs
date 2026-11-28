@@ -109,6 +109,35 @@ pub(crate) fn build(
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .build()
 }
+
+pub(crate) fn build_screenshot(app: &AppHandle, label: &str, token: &str, pinned: bool) -> tauri::Result<WebviewWindow> {
+    let origin = if cfg!(dev) {
+        "http://127.0.0.1:1420/"
+    } else if cfg!(windows) {
+        "http://tauri.localhost/"
+    } else {
+        "tauri://localhost/"
+    };
+    let plugin = if cfg!(windows) { "http://wtplugin.localhost" } else { "wtplugin://localhost" };
+    let plugin = format!("{plugin}/{token}/index.html");
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App("index.html?view=screenshot".into()))
+        .title(if pinned { "置顶截图 · WorkTool" } else { "截图 · WorkTool" })
+        .decorations(false)
+        .transparent(!pinned)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(pinned)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .focused(false)
+        .visible(false)
+        .visible_on_all_workspaces(pinned)
+        .accept_first_mouse(true)
+        .on_navigation(move |url| url.as_str().starts_with(origin) || url.as_str() == plugin)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .build()
+}
 pub fn show_panel(app: &AppHandle, page: Option<&str>) {
     let handle = app.clone();
     let page = page.map(str::to_owned);
@@ -484,6 +513,17 @@ pub async fn launch_application(
 ) -> AppResult<()> {
     if !matches!(window.label(), "main" | "launcher") {
         return Err("请从启动器或管理中心打开插件".into());
+    }
+    if id == crate::screenshot::ID {
+        if text.is_some() || feature.as_deref().is_some_and(|feature| feature != crate::screenshot::FEATURE) {
+            return Err("截图入口参数无效".into());
+        }
+        let from_launcher = window.label() == "launcher";
+        let result = crate::screenshot::launch(&app, from_launcher).await;
+        if from_launcher && result.is_err() {
+            show_launcher(&app);
+        }
+        return result;
     }
     let target = (id == crate::clipboard::ID && window.label() == "launcher")
         .then(|| crate::clipboard::launcher_target(&app))

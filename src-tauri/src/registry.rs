@@ -206,6 +206,7 @@ fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
                 "native.question" | "worker" | "native.authenticator" | "images.remote"
             ))
             && !(official && manifest.id == crate::clipboard::ID && permission == "native.clipboard")
+            && !(official && manifest.id == crate::screenshot::ID && permission == crate::screenshot::PERMISSION)
         {
             return Err(format!("当前来源不能申请权限：{permission}"));
         }
@@ -642,6 +643,9 @@ pub async fn plugin_install(
     if id == crate::clipboard::ID {
         crate::clipboard::installation_changed(&app).await;
     }
+    if id == crate::screenshot::ID {
+        crate::screenshot::installation_changed(&app).await;
+    }
     changed(&app);
     Ok(())
 }
@@ -664,6 +668,9 @@ pub async fn plugin_manage(
     }
     if id == crate::clipboard::ID {
         crate::clipboard::installation_changed(&app).await;
+    }
+    if id == crate::screenshot::ID {
+        crate::screenshot::installation_changed(&app).await;
     }
     changed(&app);
     Ok(())
@@ -821,6 +828,19 @@ mod tests {
         }
         assert!(!file.exists());
     }
+    #[test]
+    fn screenshot_authority_requires_official_source_id_and_permission() {
+        use crate::screenshot::{authorized, ID, PERMISSION};
+        let parse = |id, permissions: &[&str], trusted| {
+            unpack(&serde_json::to_vec(&build_package(id, "1.0.0", permissions)).unwrap(), trusted)
+        };
+        assert!(authorized(&parse(ID, &[PERMISSION], true).unwrap()));
+        assert!(!authorized(&parse(ID, &[], true).unwrap()));
+        assert!(!authorized(&parse("other-plugin", &[], true).unwrap()));
+        assert!(parse(ID, &[PERMISSION], false).is_err());
+        assert!(parse("other-plugin", &[PERMISSION], true).is_err());
+    }
+
     #[test]
     fn input_matching_checks_shape_and_utf8_byte_limit() {
         let rule = InputRule::JsonContainer { max_bytes: 32 };
