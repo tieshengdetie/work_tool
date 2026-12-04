@@ -83,12 +83,45 @@ pub async fn launch(
     detached: bool,
     target: Option<crate::clipboard::PasteTarget>,
 ) -> AppResult<()> {
+    launch_workspace(
+        app,
+        LaunchTarget::Feature { id, feature, input },
+        detached,
+        target,
+    )
+    .await
+}
+
+enum LaunchTarget {
+    Feature {
+        id: String,
+        feature: Option<String>,
+        input: Option<String>,
+    },
+    JsonEditor(String),
+}
+
+async fn launch_workspace(
+    app: &AppHandle,
+    launch: LaunchTarget,
+    detached: bool,
+    target: Option<crate::clipboard::PasteTarget>,
+) -> AppResult<()> {
+    let (id, feature, input, json_editor) = match launch {
+        LaunchTarget::Feature { id, feature, input } => (id, feature, input, false),
+        LaunchTarget::JsonEditor(text) => ("json-tools".into(), Some("editor".into()), Some(text), true),
+    };
     let runtimes = app.state::<Runtimes>();
     let _lifecycle = runtimes.lifecycle.lock().await;
     let package = app
         .state::<Registry>()
         .installed(&id)
-        .ok_or("请先安装并启用插件")?;
+        .filter(|package| !json_editor || package.official)
+        .ok_or(if json_editor {
+            "请在插件中心安装并启用 JSON 工具"
+        } else {
+            "请先安装并启用插件"
+        })?;
     let feature = match feature {
         Some(id) => package
             .manifest
@@ -101,7 +134,8 @@ pub async fn launch(
     let is_clipboard = id == crate::clipboard::ID;
     let floating_clipboard = is_clipboard && feature.id == crate::clipboard::FLOAT;
     let detached = detached || floating_clipboard;
-    if let Some(text) = &input {
+    // An explicit editor launch can open a query result larger than the launcher's input match limit.
+    if let Some(text) = input.as_ref().filter(|_| !json_editor) {
         if !feature
             .input
             .as_ref()
@@ -140,6 +174,13 @@ pub async fn launch(
             configure_detach(&window, &runtimes)?;
         }
         show_workspace(&window, floating_clipboard).await?;
+        if id == crate::models::QUESTION_PLUGIN_ID {
+            let _ = app.emit_to(
+                tauri::EventTarget::webview_window(window.label()),
+                "runtime:reopened",
+                (),
+            );
+        }
         let _ = commands::record(app.clone(), window, app.state(), key).await;
         return Ok(());
     }
@@ -682,6 +723,14 @@ pub async fn runtime_request(
         }
         "workspace.back" => encode(runtime_window(app.clone(), window, "back".into()).await),
         "workspace.detach" => encode(runtime_window(app.clone(), window, "detach".into()).await),
+        "workspace.openJson" => {
+            if !package.official || id != crate::models::QUESTION_PLUGIN_ID {
+                return Err("当前插件无权打开查询结果 JSON".into());
+            }
+            require(&package, "native.question")?;
+            let text = arg(&args, "text")?;
+            encode(launch_workspace(&app, LaunchTarget::JsonEditor(text), false, None).await)
+        }
         operation if operation.starts_with("native.") => {
             native(&package, app.clone(), window, operation, args).await
         }

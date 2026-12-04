@@ -154,6 +154,7 @@ onMounted(async () => {
       listen<Pick<Initialization, 'detached' | 'pinned'>>('runtime:clipboard-mode', ({payload}) => {
         if (runtime.value?.manifest.id === 'clipboard') Object.assign(runtime.value, payload)
       }).then(stop => stops.push(stop)),
+      getCurrentWebviewWindow().listen('runtime:reopened', () => notify('workspace.reopened')).then(stop => stops.push(stop)),
       getCurrentWebviewWindow().listen<{id: string; text: string}>('workspace:clipboard-paste', ({payload}) => {
         frame.value?.contentWindow?.postMessage({type: 'worktool:clipboard-paste', ...payload}, '*')
       }).then(stop => stops.push(stop)),

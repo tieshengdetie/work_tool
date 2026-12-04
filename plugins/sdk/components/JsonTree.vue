@@ -32,7 +32,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   preview: [event: MouseEvent, value: unknown, key: string]
   leave: []
-  edit: [path: string[], raw: string, type: string]
+  edit: [path: string[], raw: string]
   add: [path: string[], rawKey: string, rawValue: string]
   rename: [path: string[], raw: string]
 }>()
@@ -154,7 +154,7 @@ function valueType(value: unknown): string {
 
 function editValue(line: JsonLine, event: Event): void {
   const raw = (event.currentTarget as HTMLElement).textContent ?? ''
-  if (raw !== primitive(line.value)) emit('edit', line.path ?? [], raw, valueType(line.value))
+  if (raw !== primitive(line.value)) emit('edit', line.path ?? [], raw)
 }
 
 function finishEdit(event: KeyboardEvent, line: JsonLine): void {

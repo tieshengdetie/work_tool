@@ -1,12 +1,10 @@
 <script setup lang="ts">
-import { clipboard, unwrap as unwrapClipboard } from '../../sdk/index'
-import { computed, nextTick, onActivated, onDeactivated, onMounted, onUnmounted, ref, watch } from 'vue'
-import { AlertCircle, ArrowLeft, Braces, Check, Clipboard, Copy, ExternalLink, Image as ImageIcon, LoaderCircle, Search, Settings2 } from '@lucide/vue'
+import { request, subscribe } from '../../sdk/index'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { AlertCircle, Braces, Clipboard, Image as ImageIcon, LoaderCircle, Search, Settings2 } from '@lucide/vue'
 import type { QuestionLookup as Lookup, QuestionQueryTarget } from '../../../src/shared/types'
 import { desktop, unwrap } from '../../sdk/desktop'
 import { pageActive } from '../../sdk/page-activity'
-import JsonTree from '../../sdk/components/JsonTree.vue'
-import JsonWorkbench from '../../sdk/components/JsonWorkbench.vue'
 import StudentAnswerLookup from './StudentAnswerLookup.vue'
 import TaskDataLookup from './TaskDataLookup.vue'
 import QueryEnvironmentSwitch from './QueryEnvironmentSwitch.vue'
@@ -16,11 +14,9 @@ import { rowId, rowRequest } from '../machine-judge'
 import type { RejudgePreview } from '../machine-judge'
 import { environmentLabel, queryEnvironment } from '../query-environment'
 
-const props = defineProps<{ detached?: boolean; feature?: string }>()
-const emit = defineEmits<{ back: [] }>()
-const pluginActive = ref(true)
-const active = computed(() => pluginActive.value && pageActive.value)
-const activeTab = ref<'questions' | 'images' | 'tasks'>(props.feature === 'answers' ? 'images' : props.feature === 'tasks' ? 'tasks' : 'questions')
+const props = defineProps<{ feature?: string }>()
+const openingTab = props.feature === 'tasks' ? 'tasks' : 'images'
+const activeTab = ref<'questions' | 'images' | 'tasks'>(openingTab)
 const rejudgePreview = ref<RejudgePreview | null>(null)
 let previewKey = 0
 function renderRejudge(payload: Omit<RejudgePreview, 'key'>): void {
@@ -33,7 +29,7 @@ function openRejudge(row?: Record<string, unknown>): void {
   rejudgeRequest.value = { request: row ? rowRequest(row) : undefined, key: ++rejudgeKey,
     question: rowId(row, 'question_id') || lookup.value?.questionId || questionId.value,
     scan: rowId(row, 'scan_req_id') || lookup.value?.scanReqId || scanReqId.value }
-  hoverPreview.value = null
+  closeImagePreview()
   void nextTick().then(() => document.getElementById('machine-judge-request')?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
 }
 const imagesVisited = ref(activeTab.value === 'images')
@@ -52,19 +48,11 @@ const notice = ref('')
 const expanded = ref<Record<string, boolean>>({})
 const showProcessed = ref(false)
 const showJudge = ref(false)
-const editorOpen = ref(false)
-const editorText = ref('')
-const editorTitle = ref('JSON 编辑器')
-const copied = ref(false)
 const previewExpanded = ref(false)
 const previewInteracting = ref(false)
-const hoverPreview = ref<{ kind: 'json' | 'image'; value: string; title: string; x: number; y: number } | null>(null)
-const previewJson = computed(() => {
-  if (hoverPreview.value?.kind !== 'json') return null
-  try { return JSON.parse(hoverPreview.value.value) as unknown } catch { return null }
-})
+const hoverPreview = ref<{ url: string; title: string; x: number; y: number } | null>(null)
 let previewTimer: ReturnType<typeof setTimeout> | undefined
-let copyTimer: ReturnType<typeof setTimeout> | undefined
+let openingJson = false
 let queryRevision = 0
 let clipboardRevision = 0
 let disposed = false, initialClipboardRead = false
@@ -74,10 +62,20 @@ watch(queryEnvironment, () => {
   queryRevision += 1; clipboardRevision += 1
   busy.value = ''; lookup.value = null; error.value = ''; notice.value = ''
   showProcessed.value = false; showJudge.value = false; expanded.value = {}
-  hoverPreview.value = null; editorOpen.value = false
+  closeImagePreview()
 }, { flush: 'sync' })
 const hasAny = computed(() => Boolean(lookup.value?.processed.length || lookup.value?.judge.length))
-const columns = (rows: Record<string, unknown>[]): string[] => Array.from(new Set(rows.flatMap(row => Object.keys(row))))
+const resultTables = computed(() => {
+  const result = lookup.value
+  if (!result) return []
+  return [
+    { name: 'processed_data', rows: result.processed, visible: showProcessed.value },
+    { name: 'judge_req_resps', rows: result.judge, visible: showJudge.value && Boolean(result.scanReqId) },
+  ].filter(table => table.visible).map(({ name, rows }) => {
+    const columns = [...new Set(rows.flatMap(row => Object.keys(row)))]
+    return { name, columns, rows: rows.map(row => ({ row, cells: columns.map(key => resultCell(key, row[key])) })) }
+  })
+})
 
 function readId(text: string, key: string): string {
   const token = key === 'question_id' ? 'question[\\s_-]*id' : 'scan[\\s_-]*req[\\s_-]*id'
@@ -94,12 +92,12 @@ function parseClipboard(text: string): { question: string; scan: string } {
   }), { question: '', scan: '' })
 }
 async function lookupClipboard(): Promise<void> {
-  if (disposed || !active.value) return
+  if (disposed || !pageActive.value) return
   const revision = ++clipboardRevision
   error.value = ''; notice.value = ''
   try {
     const text = unwrap(await desktop.readClipboard())
-    if (disposed || !active.value || revision !== clipboardRevision) return
+    if (disposed || !pageActive.value || revision !== clipboardRevision) return
     const parsed = parseClipboard(text)
     if (!parsed.question && !parsed.scan) { notice.value = '剪贴板中没有识别到 question_id 或 scan_req_id，请手动填写。'; return }
     if (!parsed.question) { scanReqId.value = parsed.scan; notice.value = '已识别 scan_req_id，请再填写 question_id。'; return }
@@ -122,23 +120,20 @@ function mergeLookup(target: QuestionQueryTarget, result: Lookup): void {
   showJudge.value = target !== 'processed' || (sameScan && showJudge.value)
   expanded.value = {}
 }
-async function query(target: QuestionQueryTarget): Promise<boolean> {
+async function query(target: QuestionQueryTarget): Promise<void> {
   error.value = ''; notice.value = ''
   const question = questionId.value.trim()
   const scan = scanReqId.value.trim()
-  if (!/^\d+$/.test(question)) { error.value = 'question_id 必须是数字'; return false }
-  if (scan && !/^\d+$/.test(scan)) { error.value = 'scan_req_id 必须是数字'; return false }
-  if (target === 'judge' && !scan) { error.value = '查询 judge_req_resps 前请填写 scan_req_id'; return false }
+  if (!/^\d+$/.test(question)) { error.value = 'question_id 必须是数字'; return }
+  if (scan && !/^\d+$/.test(scan)) { error.value = 'scan_req_id 必须是数字'; return }
+  if (target === 'judge' && !scan) { error.value = '查询 judge_req_resps 前请填写 scan_req_id'; return }
   const revision = ++queryRevision
   busy.value = target
   try {
     const result = unwrap(await desktop.questionQuery(question, scan || undefined, target, queryEnvironment.value))
-    if (revision !== queryRevision) return false
-    mergeLookup(target, result)
-    return true
+    if (revision === queryRevision) mergeLookup(target, result)
   } catch (reason) {
     if (revision === queryRevision) error.value = reason instanceof Error ? reason.message : '查询失败，请检查接口地址设置'
-    return false
   } finally { if (revision === queryRevision) busy.value = '' }
 }
 async function queryFromImage(question: string, scan: string): Promise<void> {
@@ -149,7 +144,7 @@ async function queryFromImage(question: string, scan: string): Promise<void> {
   showProcessed.value = false
   showJudge.value = false
   expanded.value = {}
-  hoverPreview.value = null
+  closeImagePreview()
   activeTab.value = 'questions'
   void nextTick().then(() => document.getElementById('question-query-panel')?.scrollIntoView({ block: 'start' }))
   await query(scan ? 'both' : 'processed')
@@ -159,17 +154,12 @@ function display(value: unknown): string {
   if (typeof value === 'object') return JSON.stringify(value, null, 2)
   return String(value)
 }
-function jsonText(value: unknown): string | null {
-  if (value && typeof value === 'object') return JSON.stringify(value, null, 2)
-  if (typeof value !== 'string') return null
+function isJsonCell(value: unknown): boolean {
+  if (value !== null && typeof value === 'object') return true
+  if (typeof value !== 'string') return false
   const text = value.trim()
-  if (!text.startsWith('{') && !text.startsWith('[')) return null
-  try { return JSON.stringify(JSON.parse(text), null, 2) } catch { return null }
-}
-function isJsonCell(value: unknown): boolean { return jsonText(value) !== null }
-function compactCell(value: unknown): string {
-  const formatted = jsonText(value)
-  return formatted ? formatted.replace(/\s+/g, ' ').trim() : display(value)
+  if (!text.startsWith('{') && !text.startsWith('[')) return false
+  try { JSON.parse(text); return true } catch { return false }
 }
 function imageUrl(value: unknown, key: string): string | null {
   if (typeof value !== 'string' || !/^https?:\/\//i.test(value)) return null
@@ -177,17 +167,17 @@ function imageUrl(value: unknown, key: string): string | null {
   if (/image|picture|图片|封面|头像|url/i.test(key) || /\.(?:png|jpe?g|gif|webp|svg|bmp)(?:[?#].*)?$/i.test(normalized)) return normalized
   return null
 }
+function resultCell(key: string, value: unknown) {
+  return { key, value, text: display(value), json: isJsonCell(value), image: imageUrl(value, key) }
+}
 function cellId(prefix: string, rowIndex: number, key: string): string { return `${prefix}-${rowIndex}-${key}` }
-function showCellPreview(event: MouseEvent, value: unknown, key: string): void {
-  const json = jsonText(value)
-  const image = imageUrl(value, key)
-  if (!json && !image) return
+function showImagePreview(event: MouseEvent, url: string | null, key: string): void {
+  if (!url) return
   if (previewTimer) clearTimeout(previewTimer)
-  const kind = image ? 'image' : 'json'
   const gap = 14
   // 根据鼠标周围的可用空间决定预览面板大小和方向，避免空间不足时被顶到窗口顶部。
-  const desiredWidth = kind === 'image' ? 760 : 820
-  const desiredHeight = kind === 'image' ? 640 : 680
+  const desiredWidth = 760
+  const desiredHeight = 640
   const availableRight = window.innerWidth - event.clientX - gap - 16
   const availableLeft = event.clientX - gap - 16
   const useRight = availableRight >= availableLeft
@@ -203,16 +193,20 @@ function showCellPreview(event: MouseEvent, value: unknown, key: string): void {
     ? Math.min(event.clientY + gap, window.innerHeight - height - 16)
     : Math.max(16, event.clientY - height - gap)
   previewExpanded.value = false
-  hoverPreview.value = { kind, value: image ?? json ?? '', title: key, x, y }
+  hoverPreview.value = { url, title: key, x, y }
 }
 function hideCellPreview(): void {
-  if (previewInteracting.value) return
+  if (!hoverPreview.value || previewInteracting.value) return
+  clearTimeout(previewTimer)
   previewTimer = setTimeout(() => {
-    if (!previewInteracting.value) {
-      hoverPreview.value = null
-      previewExpanded.value = false
-    }
+    if (!previewInteracting.value) closeImagePreview()
   }, 180)
+}
+function closeImagePreview(): void {
+  clearTimeout(previewTimer)
+  hoverPreview.value = null
+  previewInteracting.value = false
+  previewExpanded.value = false
 }
 function keepCellPreview(): void { if (previewTimer) clearTimeout(previewTimer) }
 function togglePreviewSize(): void { previewExpanded.value = !previewExpanded.value }
@@ -227,78 +221,57 @@ function endPreviewInteraction(event?: PointerEvent): void {
   if (element?.closest('.cell-preview')) return
   hideCellPreview()
 }
-function toggle(key: string): void { expanded.value[key] = !expanded.value[key] }
-function openJsonEditor(value: unknown, key: string): void {
-  const formatted = jsonText(value)
-  if (!formatted) return
-  if (previewTimer) clearTimeout(previewTimer)
-  hoverPreview.value = null
-  previewInteracting.value = false
-  editorText.value = formatted
-  editorTitle.value = `${key} · JSON 编辑器`
-  copied.value = false
-  editorOpen.value = true
-}
-function handleCellClick(value: unknown, key: string, id: string): void {
-  if (isJsonCell(value)) openJsonEditor(value, key)
-  else toggle(id)
-}
-async function copyText(value: string): Promise<void> {
-  try {
-    unwrapClipboard(await clipboard.write(value))
-  } catch {
-    const textarea = document.createElement('textarea')
-    textarea.value = value; textarea.style.position = 'fixed'; textarea.style.opacity = '0'
-    document.body.appendChild(textarea); textarea.select(); document.execCommand('copy'); textarea.remove()
+async function handleCellClick(cell: ReturnType<typeof resultCell>, id: string): Promise<void> {
+  if (!cell.json) {
+    expanded.value[id] = !expanded.value[id]
+    return
   }
-  copied.value = true
-  clearTimeout(copyTimer)
-  copyTimer = setTimeout(() => { copied.value = false }, 1500)
+  if (openingJson) return
+  openingJson = true
+  closeImagePreview()
+  error.value = ''
+  const revision = queryRevision
+  try {
+    const text = typeof cell.value === 'string' ? cell.value : JSON.stringify(cell.value)
+    unwrap(await request<void>('workspace.openJson', { text }))
+  } catch (reason) {
+    if (revision === queryRevision) error.value = reason instanceof Error ? reason.message : '无法打开 JSON 工具'
+  } finally {
+    openingJson = false
+  }
 }
-function closeEditor(): void { editorOpen.value = false }
-function handleEditorKey(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && editorOpen.value) closeEditor()
-}
-function openSettings(): void { endpointSettingsOpen.value = !endpointSettingsOpen.value }
-let listenersAttached = false
-function activate(): void {
-  pluginActive.value = true
-  if (listenersAttached) return
-  listenersAttached = true
-  window.addEventListener('keydown', handleEditorKey)
-  window.addEventListener('pointerup', endPreviewInteraction)
-  void initializeClipboard()
-}
-function deactivate(): void {
-  pluginActive.value = false
-  clipboardRevision++
-  listenersAttached = false
-  window.removeEventListener('keydown', handleEditorKey)
-  window.removeEventListener('pointerup', endPreviewInteraction)
-  clearTimeout(copyTimer); clearTimeout(previewTimer)
-  hoverPreview.value = null; previewInteracting.value = false; copied.value = false
-}
-onMounted(activate)
-onActivated(activate)
-onDeactivated(deactivate)
 async function initializeClipboard(): Promise<void> {
-  if (disposed || !active.value || initialClipboardRead) return
+  if (disposed || !pageActive.value || initialClipboardRead) return
   initialClipboardRead = true
   await nextTick()
-    // 打开面板时主窗口可能还在切换焦点，短暂重试可以避免错过刚打开插件时的剪贴板内容。
-    for (let attempt = 0; attempt < 3 && !questionId.value && !disposed && active.value; attempt += 1) {
-      await lookupClipboard()
-      if (questionId.value) break
-      await new Promise(resolve => setTimeout(resolve, 150))
-    }
+  // 打开面板时主窗口可能还在切换焦点，短暂重试可以避免错过刚打开插件时的剪贴板内容。
+  for (let attempt = 0; attempt < 3 && !questionId.value && !disposed && pageActive.value; attempt += 1) {
+    await lookupClipboard()
+    if (questionId.value) break
+    await new Promise(resolve => setTimeout(resolve, 150))
+  }
 }
-watch(active, value => { if (value) void initializeClipboard() })
-onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
+onMounted(() => {
+  window.addEventListener('pointerup', endPreviewInteraction)
+  void initializeClipboard()
+})
+watch(pageActive, value => { if (value) void initializeClipboard() })
+onUnmounted(subscribe('workspace.reopened', () => {
+  activeTab.value = openingTab
+  closeImagePreview()
+}))
+onUnmounted(() => {
+  disposed = true
+  queryRevision++
+  clipboardRevision++
+  window.removeEventListener('pointerup', endPreviewInteraction)
+  closeImagePreview()
+})
 </script>
 
 <template>
   <section class="plugin-page question-page">
-    <div class="plugin-toolbar"><button v-if="!props.detached" class="text-button" @click="emit('back')"><ArrowLeft :size="15" />返回应用列表</button><span v-else>独立应用窗口</span><button class="text-button" :disabled="configurationBusy" @click="openSettings"><Settings2 :size="14" />接口地址设置</button><button v-if="!props.detached" class="text-button" @click="emit('back')"><ExternalLink :size="14" />关闭</button></div>
+    <div class="plugin-toolbar"><span>独立应用窗口</span><button class="text-button" :disabled="configurationBusy" @click="endpointSettingsOpen = !endpointSettingsOpen"><Settings2 :size="14" />接口地址设置</button></div>
     <header class="page-heading"><div><h1>题目数据查询</h1><p>查询题目数据、学生作答图片、批改结果与任务学生列表。</p></div><button v-if="activeTab === 'questions'" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button></header>
     <QueryEnvironmentSwitch :disabled="configurationBusy" />
     <QuestionEndpointSettings v-if="endpointSettingsOpen" :environment="queryEnvironment" :api="desktop" @busy="endpointConfigurationBusy = $event" />
@@ -331,22 +304,42 @@ onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
     <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />手动重批</button><span>也可点击记录旁的「重新批改」，请求当前环境的重批接口。</span></div>
     <template v-if="lookup">
       <div class="lookup-summary"><span>{{ environmentLabel(queryEnvironment) }}</span><span>question_id：{{ lookup.questionId }}</span><span v-if="lookup.scanReqId">scan_req_id：{{ lookup.scanReqId }}</span><span v-else>未查询 judge_req_resps</span></div>
-      <section v-if="showProcessed" class="settings-card result-card"><div class="section-title"><div><h2>processed_data</h2><p>{{ lookup.processed.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.processed.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th class="row-judge-action">操作</th><th v-for="key in columns(lookup.processed)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.processed" :key="`processed-${rowIndex}`"><td class="row-judge-action"><button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button><span v-else class="row-no-request">无 RequestJson</span></td><td v-for="key in columns(lookup.processed)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('processed', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('processed', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key]) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 processed_data 记录。</div></section>
-      <section v-if="showJudge && lookup.scanReqId" class="settings-card result-card"><div class="section-title"><div><h2>judge_req_resps</h2><p>{{ lookup.judge.length }} 条记录 · 横向滚动查看字段</p></div></div><div v-if="lookup.judge.length" class="lookup-table-wrap"><table class="lookup-table"><thead><tr><th class="row-judge-action">操作</th><th v-for="key in columns(lookup.judge)" :key="key">{{ key }}</th></tr></thead><tbody><tr v-for="(row, rowIndex) in lookup.judge" :key="`judge-${rowIndex}`"><td class="row-judge-action"><button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button><span v-else class="row-no-request">无 RequestJson</span></td><td v-for="key in columns(lookup.judge)" :key="key"><button class="lookup-value" :class="{ expanded: expanded[cellId('judge', rowIndex, key)], 'json-value': isJsonCell(row[key]), 'image-value': !!imageUrl(row[key], key) }" @mouseenter="showCellPreview($event, row[key], key)" @mouseleave="hideCellPreview" @click="handleCellClick(row[key], key, cellId('judge', rowIndex, key))" :title="isJsonCell(row[key]) ? '点击打开 JSON 编辑器' : display(row[key])"><Braces v-if="isJsonCell(row[key])" :size="13" /><ImageIcon v-else-if="imageUrl(row[key], key)" :size="13" /><span>{{ compactCell(row[key]) }}</span></button></td></tr></tbody></table></div><div v-else class="result-empty">没有找到 judge_req_resps 记录。</div></section>
+      <section v-for="table in resultTables" :key="table.name" class="settings-card result-card">
+        <div class="section-title"><div><h2>{{ table.name }}</h2><p>{{ table.rows.length }} 条记录 · 横向滚动查看字段</p></div></div>
+        <div v-if="table.rows.length" class="lookup-table-wrap">
+          <table class="lookup-table">
+            <thead><tr><th class="row-judge-action">操作</th><th v-for="key in table.columns" :key="key">{{ key }}</th></tr></thead>
+            <tbody>
+              <tr v-for="({ row, cells }, rowIndex) in table.rows" :key="rowIndex">
+                <td class="row-judge-action">
+                  <button v-if="rowRequest(row) != null" class="text-button" @click="openRejudge(row)">重新批改</button>
+                  <span v-else class="row-no-request">无 RequestJson</span>
+                </td>
+                <td v-for="cell in cells" :key="cell.key">
+                  <button class="lookup-value" :class="{ expanded: expanded[cellId(table.name, rowIndex, cell.key)], 'json-value': cell.json, 'image-value': !!cell.image }"
+                    @mouseenter="showImagePreview($event, cell.image, cell.key)" @mouseleave="hideCellPreview" @click="handleCellClick(cell, cellId(table.name, rowIndex, cell.key))"
+                    :title="cell.json ? '点击在 JSON 工具中打开' : cell.text">
+                    <Braces v-if="cell.json" :size="13" />
+                    <ImageIcon v-else-if="cell.image" :size="13" />
+                    <span>{{ cell.text }}</span>
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div v-else class="result-empty">没有找到 {{ table.name }} 记录。</div>
+      </section>
       <div v-if="!hasAny" class="result-empty standalone">没有找到匹配记录，请检查编号和查询环境。</div>
     </template>
     <MachineJudgeRequest v-if="rejudgeRequest" id="machine-judge-request" :key="rejudgeRequest.key" :request="rejudgeRequest.request" :question-id="rejudgeRequest.question" :scan-req-id="rejudgeRequest.scan" @close="rejudgeRequest = null" @render="renderRejudge" />
     </div>
     <div v-if="imagesVisited" v-show="activeTab === 'images'" id="student-images-panel" role="tabpanel" aria-labelledby="student-images-tab"><StudentAnswerLookup :rejudge-preview="rejudgePreview" @query-question="queryFromImage" @saving="apiConfigurationBusy = $event" /></div>
-    <div v-if="tasksVisited" v-show="activeTab === 'tasks'" id="task-query-panel" role="tabpanel" aria-labelledby="task-query-tab"><TaskDataLookup :active="active && activeTab === 'tasks'" @saving="taskConfigurationBusy = $event" /></div>
+    <div v-if="tasksVisited" v-show="activeTab === 'tasks'" id="task-query-panel" role="tabpanel" aria-labelledby="task-query-tab"><TaskDataLookup :active="pageActive && activeTab === 'tasks'" @saving="taskConfigurationBusy = $event" /></div>
   </section>
-  <div v-if="hoverPreview" class="cell-preview" :class="[`cell-preview-${hoverPreview.kind}`, { 'cell-preview-expanded': previewExpanded }]" :style="{ left: `${hoverPreview.x}px`, top: `${hoverPreview.y}px` }" @mouseenter="keepCellPreview" @mouseleave="hideCellPreview" @pointerdown="beginPreviewInteraction" @pointerup="endPreviewInteraction">
-    <div class="cell-preview-title"><span>{{ hoverPreview.title }}</span><button v-if="hoverPreview.kind === 'json'" class="preview-copy" @click.stop="copyText(hoverPreview.value)"><Check v-if="copied" :size="13" /> <Copy v-else :size="13" />{{ copied ? '已复制' : '复制 JSON' }}</button></div>
-    <img v-if="hoverPreview.kind === 'image'" :src="hoverPreview.value" alt="图片预览" title="双击放大或缩小，拖动右下角调整大小" @dblclick.stop="togglePreviewSize" />
-    <div v-else class="cell-preview-json-content"><JsonTree :key="`${hoverPreview.title}:${hoverPreview.value}`" :value="previewJson" wrap /></div>
-  </div>
-  <div v-if="editorOpen" class="json-editor-backdrop" role="dialog" aria-modal="true" aria-label="JSON 编辑器">
-    <JsonWorkbench :initial-text="editorText" :title="editorTitle" closable @close="closeEditor" />
+  <div v-if="hoverPreview" class="cell-preview" :class="{ 'cell-preview-expanded': previewExpanded }" :style="{ left: `${hoverPreview.x}px`, top: `${hoverPreview.y}px` }" @mouseenter="keepCellPreview" @mouseleave="hideCellPreview" @pointerdown="beginPreviewInteraction" @pointerup="endPreviewInteraction">
+    <div class="cell-preview-title">{{ hoverPreview.title }}</div>
+    <img :src="hoverPreview.url" alt="图片预览" title="双击放大或缩小，拖动右下角调整大小" @dblclick.stop="togglePreviewSize" />
   </div>
 </template>
 
@@ -372,16 +365,9 @@ onUnmounted(() => { disposed = true; queryRevision++; deactivate() })
 .lookup-value.expanded { white-space: pre-wrap; word-break: break-word; }
 .result-empty { padding: 25px 12px; color: #8b8e98; font-size: 13px; }
 .result-empty.standalone { background: #fff; border: 1px solid #e7e7eb; border-radius: 8px; }
-.cell-preview { position: fixed; z-index: 70; width: min(820px, calc(100vw - 32px)); min-width: 320px; min-height: 180px; max-width: calc(100vw - 32px); max-height: min(680px, calc(100vh - 32px)); padding: 14px; overflow: auto; resize: both; background: #fff; border: 1px solid #cfd6e2; border-radius: 9px; box-shadow: 0 18px 48px #18233a38; pointer-events: auto; }
-.cell-preview-image { width: min(760px, calc(100vw - 32px)); }
-.cell-preview-json { display: flex; flex-direction: column; overflow: hidden; }
-.cell-preview-json-content { flex: 1; min-height: 0; overflow: auto; }
+.cell-preview { position: fixed; z-index: 70; width: min(760px, calc(100vw - 32px)); min-width: 320px; min-height: 180px; max-width: calc(100vw - 32px); max-height: min(680px, calc(100vh - 32px)); padding: 14px; overflow: auto; resize: both; background: #fff; border: 1px solid #cfd6e2; border-radius: 9px; box-shadow: 0 18px 48px #18233a38; pointer-events: auto; }
 .cell-preview-expanded { left: 50% !important; top: 50% !important; width: min(1100px, calc(100vw - 32px)) !important; max-height: calc(100vh - 32px); transform: translate(-50%, -50%); }
 .cell-preview-title { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; min-height: 24px; margin-bottom: 7px; color: #50566b; font-size: 12px; font-weight: 600; }
 .cell-preview img { display: block; width: 100%; max-height: min(610px, calc(100vh - 100px)); object-fit: contain; border-radius: 5px; background: #f3f4f7; cursor: zoom-in; }
 .cell-preview-expanded img { max-height: calc(100vh - 100px); cursor: zoom-out; }
-.preview-copy { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; color: #5364c5; border-radius: 4px; font-size: 12px; }
-.preview-copy:hover { background: #eef0fb; }
-.json-editor-backdrop { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; padding: 12px; background: #e9ebf1; }
-@media (max-width: 680px) { .lookup-field { grid-template-columns: 120px minmax(0, 1fr); } }
 </style>

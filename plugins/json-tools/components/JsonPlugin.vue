@@ -10,7 +10,7 @@ onUnmounted(subscribe('workspace.find', () => { void editor.value?.openSearch() 
 
 <template>
   <main class="plugin-page json-plugin-page" aria-label="JSON 工具">
-    <JsonWorkbench ref="editor" :initial-text="input ?? ''" searchable @edit="workspace.dirty(true)" />
+    <JsonWorkbench ref="editor" :initial-text="input ?? ''" @edit="workspace.dirty(true)" />
   </main>
 </template>
 

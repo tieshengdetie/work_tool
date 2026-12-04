@@ -118,5 +118,4 @@ export function normalizeJudge(payload: unknown): JudgeResult {
   })
   return { students, limited: data.isLimit === 1, raw: payload }
 }
-export const judgeSymbol = (status: JudgeStatus): string => ({ true: '√', false: '×', partial: '△', unknown: '?' }[status])
 export const judgeLabel = (status: JudgeStatus): string => ({ true: '正确', false: '错误', partial: '半对', unknown: '未判定' }[status])

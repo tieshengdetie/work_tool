@@ -1,21 +1,18 @@
 <script setup lang="ts">
 import { clipboard, unwrap as unwrapClipboard } from '../index'
-import { computed, nextTick, onDeactivated, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { AlertCircle, Braces, ChevronDown, ChevronUp, Check, Clipboard, Copy, Minimize2, ScanLine, Search, Trash2, X } from '@lucide/vue'
 import { desktop, unwrap } from '../desktop'
 import { formatJson, jsonTreeText, jsonTreeValue } from '../json-document'
 import JsonTree from './JsonTree.vue'
 import JsonImagePreview from './JsonImagePreview.vue'
 import JsonSearchHighlights from './JsonSearchHighlights.vue'
-import { registerJsonEditor } from '../json-session'
 import { searchJson, type SearchScope, type TextRange } from '../json-search'
 
-const props = withDefaults(defineProps<{ initialText?: string; title?: string; closable?: boolean; initialDirty?: boolean; searchable?: boolean }>(), { initialText: '', title: 'JSON 工具', closable: false, initialDirty: false, searchable: false })
-const emit = defineEmits<{ close: []; edit: [] }>()
+const props = defineProps<{ initialText: string }>()
+const emit = defineEmits<{ edit: [] }>()
 const text = ref(''), error = ref('')
-const dirty = ref(props.initialDirty)
-const stopGuard = registerJsonEditor(() => dirty.value && Boolean(text.value.trim()))
-defineExpose({ getText: () => text.value, openSearch })
+defineExpose({ openSearch })
 const tree = ref<unknown>(null), valid = ref(false), copied = ref(false), treeKey = ref(0)
 const source = ref<HTMLTextAreaElement>(), gutter = ref<HTMLElement>()
 const workbench = ref<HTMLElement>(), treePane = ref<HTMLElement>(), mirror = ref<HTMLElement>()
@@ -56,14 +53,13 @@ function load(value: string): void {
   if (validate()) text.value = formatJson(value)
 }
 watch(() => props.initialText, load, { immediate: true })
-function edited(): void { pasteRevision++; copied.value = false; dirty.value = true; emit('edit'); validate() }
+function edited(): void { pasteRevision++; copied.value = false; emit('edit'); validate() }
 function format(compact = false): void {
   preview.value = null
   if (!validate()) return
   text.value = formatJson(text.value, compact); copied.value = false
 }
 async function paste(): Promise<void> {
-  dirty.value = true
   emit('edit')
   const revision = ++pasteRevision
   try { const value = unwrap(await desktop.readClipboard()); if (revision === pasteRevision) load(value) }
@@ -131,17 +127,15 @@ async function openSearch(): Promise<void> {
   searchInput.value?.select()
 }
 
-function closeSearch(restoreFocus: boolean): void {
+function closeSearch(): void {
   searchOpen.value = false
   query.value = ''
   resetSearchScope()
   const previous = editorFocus
   editorFocus = null
-  if (restoreFocus) {
-    void nextTick(() => {
-      if (!searchOpen.value) (previous?.isConnected ? previous : source.value ?? treePane.value)?.focus({ preventScroll: true })
-    })
-  }
+  void nextTick(() => {
+    if (!searchOpen.value) (previous?.isConnected ? previous : source.value ?? treePane.value)?.focus({ preventScroll: true })
+  })
 }
 
 async function revealMatch(): Promise<void> {
@@ -180,7 +174,7 @@ watch(results, () => {
 })
 
 function searchKeydown(event: KeyboardEvent): void {
-  if (!props.searchable || !workbench.value?.isConnected || event.defaultPrevented || event.isComposing) return
+  if (!workbench.value?.isConnected || event.defaultPrevented || event.isComposing) return
   const target = event.target
   if (target instanceof HTMLElement && target !== document.body && target !== document.documentElement && !workbench.value.contains(target)) return
   if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
@@ -190,7 +184,7 @@ function searchKeydown(event: KeyboardEvent): void {
   } else if (event.key === 'Escape' && searchOpen.value) {
     event.preventDefault()
     event.stopPropagation()
-    closeSearch(true)
+    closeSearch()
   }
 }
 
@@ -211,8 +205,8 @@ function getAtPath(root: unknown, path: string[]): any {
   path.forEach(key => { current = current?.[key] })
   return current
 }
-function commitTree(): void { dirty.value = true; text.value = formatJson(jsonTreeText(tree.value)); emit('edit'); validate() }
-function editValue(path: string[], raw: string, _type: string): void {
+function commitTree(): void { text.value = formatJson(jsonTreeText(tree.value)); emit('edit'); validate() }
+function editValue(path: string[], raw: string): void {
   let value: unknown
   try {
     value = jsonTreeValue(raw)
@@ -253,32 +247,28 @@ function renameField(path: string[], raw: string): void {
 function keydown(event: KeyboardEvent): void {
   if (event.isComposing) return
   if (event.altKey && event.key.toLowerCase() === 'f') { event.preventDefault(); format() }
-  if (event.key === 'Escape' && props.closable) { event.preventDefault(); event.stopPropagation(); emit('close') }
 }
 function showPreview(event: MouseEvent, value: unknown): void {
   if (typeof value === 'string') preview.value = { url: value, x: event.clientX, y: event.clientY }
 }
-onMounted(() => {
-  if (props.searchable) window.addEventListener('keydown', searchKeydown, true)
-})
+onMounted(() => window.addEventListener('keydown', searchKeydown, true))
 onUnmounted(() => {
   window.removeEventListener('keydown', searchKeydown, true)
-  stopGuard(); pasteRevision++; clearTimeout(copyTimer)
+  pasteRevision++
+  clearTimeout(copyTimer)
 })
-onDeactivated(() => { preview.value = null; clearTimeout(copyTimer); copied.value = false; closeSearch(false) })
 </script>
 
 <template>
-  <section ref="workbench" class="json-workbench" aria-label="JSON 编辑器" :aria-description="title" @keydown="keydown">
+  <section ref="workbench" class="json-workbench" aria-label="JSON 编辑器" aria-description="JSON 工具" @keydown="keydown">
     <div class="workbench-toolbar">
       <button class="workbench-tool primary-tool" @click="format()"><Braces :size="15" />格式化<kbd>Alt + F</kbd></button>
       <button class="workbench-tool" @click="format(true)"><Minimize2 :size="15" />压缩</button>
       <button class="workbench-tool" :disabled="!text" @click="copy"><Check v-if="copied" :size="15" /><Copy v-else :size="15" />{{ copied ? '已复制' : '复制 JSON' }}</button>
-      <button v-if="searchable" class="workbench-tool" :class="{ 'primary-tool': searchOpen }" :aria-expanded="searchOpen" :title="'查找（' + searchShortcut + '）'" @mousedown.prevent @click="openSearch"><Search :size="15" />查找</button>
+      <button class="workbench-tool" :class="{ 'primary-tool': searchOpen }" :aria-expanded="searchOpen" :title="'查找（' + searchShortcut + '）'" @mousedown.prevent @click="openSearch"><Search :size="15" />查找</button>
       <div class="workbench-toolbar-end">
         <button class="workbench-tool" @click="paste"><Clipboard :size="14" />粘贴剪贴板</button>
         <button class="workbench-tool" :disabled="!text" @click="clear"><Trash2 :size="14" />清空</button>
-        <button v-if="closable" class="icon-button workbench-close" aria-label="关闭 JSON 编辑器" title="关闭 JSON 编辑器（Esc）" @click="emit('close')"><X :size="18" /></button>
       </div>
     </div>
     <div v-if="searchOpen" class="search-dock">
@@ -294,12 +284,12 @@ onDeactivated(() => { preview.value = null; clearTimeout(copyTimer); copied.valu
           <button class="icon-button" :class="{ active: selectionOnly }" aria-label="选区内查找" :title="selection ? '选区内查找' : '打开查找前先在编辑器中选择文本'" :aria-pressed="selectionOnly" :disabled="!selection" @mousedown.prevent @click="selectionOnly = !selectionOnly"><ScanLine :size="15" /></button>
           <button class="icon-button" aria-label="上一处" title="上一处（Shift + Enter）" :disabled="!results.matches.length" @mousedown.prevent @click="moveMatch(-1)"><ChevronUp :size="16" /></button>
           <button class="icon-button" aria-label="下一处" title="下一处（Enter）" :disabled="!results.matches.length" @mousedown.prevent @click="moveMatch(1)"><ChevronDown :size="16" /></button>
-          <button class="icon-button" aria-label="关闭查找" title="关闭查找（Esc）" @click="closeSearch(true)"><X :size="16" /></button>
+          <button class="icon-button" aria-label="关闭查找" title="关闭查找（Esc）" @click="closeSearch"><X :size="16" /></button>
         </div>
       </div>
     </div>
     <div class="workbench-body">
-      <section v-if="valid" ref="treePane" class="workbench-tree" aria-label="可折叠 JSON 编辑器" :tabindex="searchable ? -1 : undefined">
+      <section v-if="valid" ref="treePane" class="workbench-tree" aria-label="可折叠 JSON 编辑器" tabindex="-1">
         <header class="pane-heading"><span>JSON 编辑器</span><small>点击行号折叠，直接修改值；字段末尾回车新增字段</small></header>
         <JsonTree ref="treeEditor" :key="treeKey" :value="tree" editable :search-matches="searchOpen ? results.byTarget : undefined" :current-match="currentMatch" @edit="editValue" @add="addField" @rename="renameField" @preview="showPreview" @leave="preview = null" />
       </section>
@@ -323,7 +313,6 @@ onDeactivated(() => { preview.value = null; clearTimeout(copyTimer); copied.valu
 <style scoped>
 .json-workbench { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid #d9dfea; border-radius: 9px; background: #fff; color: #353c4c; }
 .workbench-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 4px; padding: 8px 12px; border-bottom: 1px solid #e8ebf1; }.workbench-tool { display: inline-flex; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid transparent; border-radius: 5px; font-size: 12px; color: #66718a; }.workbench-tool:hover:not(:disabled) { color: #4055ab; background: #f0f3fc; }.primary-tool { background: #edf2ff; border-color: #dce4fa; color: #4562ae; }.workbench-tool kbd { font-size: 10px; color: #8c99b5; margin-left: 4px; }.workbench-toolbar-end { display: flex; gap: 4px; margin-left: auto; }
-.workbench-close { margin-left: 6px; border-left: 1px solid #e8ebf1; border-radius: 0; }
 .workbench-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }.workbench-tree, .invalid-source { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }.workbench-tree { overflow: auto; padding-bottom: 28px; }.pane-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 31px; padding: 0 12px; border-bottom: 1px solid #edf0f5; background: #fbfcfe; color: #59677e; font-size: 11px; }.pane-heading small { color: #99a4b4; font-size: 10px; }.source-editor { display: flex; flex: 1; min-height: 0; min-width: 0; }.workbench-line-numbers { flex-shrink: 0; width: 48px; padding: 12px 10px 12px 0; overflow: hidden; color: #a0a8b6; background: #fafbfc; border-right: 1px solid #edf0f5; text-align: right; font: 13px/24px Consolas, 'SFMono-Regular', monospace; user-select: none; }.workbench-line-numbers span { display: block; height: 24px; }.workbench-input { flex: 1; min-width: 0; min-height: 0; resize: none; padding: 12px 16px; border: 0; border-radius: 0; outline: 0; box-shadow: none; background: #fff; color: #354359; font: 13px/24px Consolas, 'SFMono-Regular', monospace; tab-size: 2; white-space: pre; }.workbench-input:focus { box-shadow: none; }.workbench-input::placeholder { color: #a2acbc; }
 .workbench-error { display: flex; align-items: flex-start; gap: 7px; flex-shrink: 0; max-height: 100px; overflow: auto; padding: 9px 14px; color: #af5d54; background: #fff5f3; border-top: 1px solid #f0ded9; font-size: 12px; line-height: 1.7; }.workbench-error > svg { margin-top: 3px; }.workbench-footer { display: flex; justify-content: space-between; gap: 10px; padding: 7px 14px; border-top: 1px solid #e9edf3; font-size: 11px; color: #9aa3b3; background: #fcfdff; flex-shrink: 0; }
 .search-dock {

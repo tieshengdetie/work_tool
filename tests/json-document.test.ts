@@ -1,8 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { formatJson, isClipboardJson, JsonNumber, jsonTreeText, jsonTreeValue, maxJsonBytes } from '../plugins/sdk/json-document'
+import jsonTools from '../plugins/json-tools/manifest.json'
+import { formatJson, JsonNumber, jsonTreeText, jsonTreeValue } from '../plugins/sdk/json-document'
+import { entries, inputMatches, type Manifest } from '../src/renderer/src/extensions'
 
 describe('独立 JSON 文档', () => {
   it('只自动识别合法对象和数组，排除纯数字编号、字符串和其他标量', () => {
+    const index = entries([{ manifest: jsonTools as Manifest, iconUrl: '', source: 'official', installed: true, enabled: true, catalogVersion: null, running: 0 }])
+    const isClipboardJson = (text: string) => inputMatches(index, text).some(entry => entry.key === 'json-tools/match')
+    const maxJsonBytes = 1024 * 1024
     for (const value of ['{}', '[]', '\ufeff {"值":1} \n', '[300388509,true,null,"文本"]', '{"id":300388509}']) expect(isClipboardJson(value)).toBe(true)
     for (const value of ['', 'JSON', '日历', '{bad}', '{"a":1,}', 'undefined', '300388509', 'null', 'true', 'false', '0', '-1', '1.5', '1e3', '"文本"', '"{}"', '{} trailing', '[1,]']) expect(isClipboardJson(value)).toBe(false)
     expect(isClipboardJson(JSON.stringify({ text: 'a'.repeat(maxJsonBytes) }))).toBe(false)

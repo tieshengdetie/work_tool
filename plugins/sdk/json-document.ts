@@ -1,15 +1,8 @@
-export const maxJsonBytes = 1024 * 1024
 export class JsonNumber { constructor(readonly raw: string) {} }
 const tokenPattern = /"(?:\\[\s\S]|[^"\\])*"|[{}\[\],:]|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null/g
 function tokens(text: string): string[] {
   JSON.parse(text.trim())
   return text.trim().match(tokenPattern) ?? []
-}
-export function isClipboardJson(text: string): boolean {
-  const source = text.trim()
-  // 自动匹配只接收对象或数组，避免把作业编号等纯数字当作 JSON 文档。
-  if ((!source.startsWith('{') && !source.startsWith('[')) || new TextEncoder().encode(text).length > maxJsonBytes) return false
-  try { JSON.parse(source); return true } catch { return false }
 }
 // 只重新排版 token，保留数字、转义和字段顺序，避免大整数经 Number 转换后丢失精度。
 export function formatJson(text: string, compact = false): string {
