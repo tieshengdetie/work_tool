@@ -66,7 +66,8 @@ function blurShortcut(event: FocusEvent) {
   setShortcutRecording(false)
 }
 function formatShortcut(value: string): string {
-  const labels: Record<string, string> = { CommandOrControl: state.value.platform === 'darwin' ? 'Cmd' : 'Ctrl', Command: 'Cmd', Meta: 'Cmd', Control: 'Ctrl', Option: 'Alt' }
+  const mac = state.value.platform === 'darwin'
+  const labels: Record<string, string> = { CommandOrControl: mac ? 'Cmd' : 'Ctrl', Command: 'Cmd', Meta: 'Cmd', Control: 'Ctrl', Option: mac ? 'Option' : 'Alt', Alt: mac ? 'Option' : 'Alt' }
   return value.split('+').map(key => labels[key] ?? key).join(' + ')
 }
 function setShortcutRecording(active: boolean): void {
@@ -313,7 +314,11 @@ onUnmounted(() => {
               </select>
             </label>
             <label class="settings-line"><span><strong>桌面悬浮按钮</strong><small>拖动后自动吸边并记住位置</small></span><input v-model="localForm.floating" type="checkbox" /></label>
-            <div class="form-actions"><button class="button secondary" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button><button class="button primary" :disabled="busy" type="submit">保存设置</button></div>
+            <div class="form-actions">
+              <button class="button secondary" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button>
+              <button v-if="state.platform === 'darwin'" class="button secondary" type="button" @click="localForm.shortcut = 'Alt+Space'">使用 Option + 空格</button>
+              <button class="button primary" :disabled="busy" type="submit">保存设置</button>
+            </div>
           </form>
         </template>
         <template v-else-if="settingsTab === 'clipboard'">
