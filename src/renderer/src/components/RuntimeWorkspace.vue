@@ -41,6 +41,10 @@ function close() {
 function notify(event: string, payload?: unknown) { port?.postMessage({ event, payload }) }
 function connect(event: MessageEvent) {
   if (!runtime.value || !frame.value?.contentWindow || event.source !== frame.value.contentWindow || event.origin !== 'null') return
+  if (event.data?.type === 'worktool:escape') {
+    if (document.hasFocus()) escapeWorkspace()
+    return
+  }
   if (event.data?.type === 'worktool:clipboard-paste-result') {
     if (typeof event.data.id === 'string' && typeof event.data.applied === 'boolean') {
       void invoke('runtime_request', { operation: 'workspace.clipboard-paste-result', args: { id: event.data.id, applied: event.data.applied } })
@@ -96,19 +100,20 @@ function dispatch(data: { operation: string; args?: Record<string, unknown>; byt
   }
   return invoke('runtime_request', { operation, args })
 }
-function key(event: KeyboardEvent) {
-  if (event.key !== 'Escape') return
+function escapeWorkspace() {
+  if (screenshot) { notify('screenshot:escape'); return }
   if (confirmClose.value) confirmClose.value = false
   else if (menu.value) menu.value = false
+  else if (runtime.value?.detached || runtime.value?.manifest.id === 'clipboard') close()
   else if (runtime.value) void action('back')
+}
+function escapeKey(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.repeat) return
+  event.preventDefault()
+  escapeWorkspace()
 }
 function focusScreenshot() {
   if (frame.value && document.activeElement !== frame.value) frame.value.focus()
-}
-function screenshotKey(event: KeyboardEvent) {
-  if (event.defaultPrevented || event.isComposing || event.key !== 'Escape' || !port) return
-  event.preventDefault()
-  notify('screenshot:escape')
 }
 function findInJsonEditor(event: KeyboardEvent) {
   if (runtime.value?.manifest.id !== 'json-tools' || loading.value || !port || confirmClose.value) return
@@ -119,6 +124,7 @@ function findInJsonEditor(event: KeyboardEvent) {
 }
 onMounted(async () => {
   window.addEventListener('message', connect)
+  window.addEventListener('keydown', escapeKey)
   if (screenshot) {
     try {
       const initialization = await invoke<Initialization>('runtime_initialize')
@@ -134,7 +140,6 @@ onMounted(async () => {
         ])
         stops.push(...listeners)
         window.addEventListener('focus', focusScreenshot)
-        window.addEventListener('keydown', screenshotKey)
       }
       runtime.value = initialization
       await nextTick()
@@ -170,15 +175,15 @@ onMounted(async () => {
 })
 onUnmounted(() => {
   window.removeEventListener('message', connect)
+  window.removeEventListener('keydown', escapeKey)
   window.removeEventListener('keydown', findInJsonEditor)
   window.removeEventListener('focus', focusScreenshot)
-  window.removeEventListener('keydown', screenshotKey)
   port?.close(); clearTimeout(timeout); stops.forEach(stop => stop())
 })
 </script>
 
 <template>
-  <main class="runtime-shell" :class="{ 'runtime-screenshot': screenshot }" @keydown="!screenshot && key($event)">
+  <main class="runtime-shell" :class="{ 'runtime-screenshot': screenshot }">
     <header v-if="!screenshot" class="runtime-bar">
       <button class="icon-button" title="返回启动器" aria-label="返回启动器" :disabled="!runtime" @click="action('back')"><ArrowLeft :size="18" /></button>
       <div class="runtime-title" :title="runtime?.detached ? '双击最大化或还原' : '双击分离并最大化'" @dblclick="action('toggle-maximize')">

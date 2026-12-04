@@ -534,6 +534,7 @@ pub fn protocol(
             } else {
                 script
             };
+            let script = format!("{}\n{script}", include_str!("workspace-escape.js"));
             let style = escape_html_end(std::str::from_utf8(&package.style).unwrap(), "style");
             let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
             let images = if package.manifest.permissions.contains("images.remote") {
