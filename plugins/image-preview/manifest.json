@@ -1,7 +1,7 @@
 {
   "id": "image-preview",
   "name": "图片预览",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimumSdk": "1.0.0",
   "description": "通过图片网址查看和缩放远程图片",
   "category": "效率工具",

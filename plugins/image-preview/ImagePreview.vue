@@ -39,6 +39,13 @@ function fit() {
 function setZoom(value: number) {
   manualZoom.value = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, value))
 }
+function zoomWheel(event: WheelEvent) {
+  if (!imageSize.value || (!event.ctrlKey && !event.metaKey) || event.deltaY === 0) return
+  event.preventDefault()
+  const zoomingIn = event.deltaY < 0
+  if (zoomingIn ? zoom.value >= MAX_ZOOM : zoom.value <= MIN_ZOOM) return
+  setZoom(zoom.value + (zoomingIn ? ZOOM_STEP : -ZOOM_STEP))
+}
 function toggleFit() {
   if (manualZoom.value === undefined) setZoom(fitZoom.value === 100 ? 200 : 100)
   else fit()
@@ -85,7 +92,7 @@ if (address.value) submit()
       <button class="button primary" type="submit">预览</button>
     </form>
 
-    <section ref="viewport" class="viewport" aria-label="图片预览区" tabindex="0" :aria-busy="!!request && !imageSize && !error">
+    <section ref="viewport" class="viewport" aria-label="图片预览区" tabindex="0" :aria-busy="!!request && !imageSize && !error" @wheel="zoomWheel">
       <div class="image-stage">
         <img v-if="request" v-show="imageSize && !error" :key="request.id" :data-request="request.id" :src="request.url" :style="displayedSize" :class="{ zoomed: manualZoom !== undefined }" alt="预览图片" referrerpolicy="no-referrer" draggable="false" @load="loaded" @error="failed" @dblclick="toggleFit" />
         <p v-if="error" class="preview-message failure" role="alert">{{ error }}</p>
@@ -103,6 +110,7 @@ if (address.value) submit()
       <button class="icon-button" type="button" title="放大" aria-label="放大" :disabled="!imageSize || zoom >= MAX_ZOOM" @click="setZoom(roundedZoom + ZOOM_STEP)"><Plus :size="17" /></button>
       <output class="zoom-value" aria-label="当前缩放">{{ imageSize ? zoomLabel : '—' }}</output>
       <button class="button secondary fit-button" type="button" :disabled="!imageSize" :aria-pressed="!!imageSize && manualZoom === undefined" @click="fit"><Maximize :size="15" />适合窗口</button>
+      <span class="zoom-hint">Ctrl/⌘ + 滚轮</span>
     </div>
   </main>
 </template>
@@ -112,6 +120,15 @@ if (address.value) submit()
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   height: 100vh;
+  color-scheme: dark;
+  color: #edf2f5;
+  background: var(--canvas);
+  --accent: #69b8a2;
+  --accent-hover: #82c8b3;
+  --canvas: #0d1014;
+  --line: #353e48;
+  --surface: #1a2027;
+  --text-secondary: #aab5c1;
 }
 .address-bar, .zoom-bar {
   display: flex;
@@ -128,11 +145,13 @@ if (address.value) submit()
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 5px;
-  background: var(--surface);
+  background: #20262e;
+  color: #edf2f5;
 }
+.address::placeholder { color: #85919e; }
+.address-bar .primary { color: #112922; }
 .viewport {
   overflow: auto;
-  background: #eceae5;
 }
 .viewport:focus-visible {
   outline: 2px solid var(--accent);
@@ -160,11 +179,13 @@ if (address.value) submit()
   color: var(--text-secondary);
   text-align: center;
 }
-.failure { color: #a13b32; }
+.failure { color: #f09a91; }
 .zoom-bar {
   justify-content: center;
   border-top: 1px solid var(--line);
 }
+.zoom-bar .icon-button:not(:disabled) { color: #bac5cf; }
+.zoom-bar .icon-button:hover:not(:disabled) { background: #27313a; color: #fff; }
 .zoom-slider {
   width: clamp(64px, 23vw, 220px);
   min-width: 0;
@@ -174,7 +195,20 @@ if (address.value) submit()
   width: 48px;
   text-align: center;
   font-variant-numeric: tabular-nums;
+  color: #edf2f5;
 }
-.fit-button { min-height: 32px; padding: 5px 9px; }
-.fit-button[aria-pressed="true"] { color: var(--accent); border-color: #a4beb4; }
+.fit-button {
+  min-height: 32px;
+  padding: 5px 9px;
+  background: #20262e;
+  border-color: #414c58;
+  color: #d9e1e8;
+}
+.fit-button:hover:not(:disabled) { background: #2a333d; border-color: #62717e; }
+.fit-button:disabled { color: #84909d; }
+.fit-button[aria-pressed="true"] { color: var(--accent); border-color: #69b8a2; }
+.zoom-hint { color: #84909d; font-size: 12px; white-space: nowrap; }
+@media (max-width: 620px) {
+  .zoom-hint { display: none; }
+}
 </style>
