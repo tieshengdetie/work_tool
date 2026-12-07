@@ -1,0 +1,24 @@
+{
+  "id": "image-preview",
+  "name": "图片预览",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "通过图片网址查看和缩放远程图片",
+  "category": "效率工具",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "permissions": ["images.remote"],
+  "official": true,
+  "features": [
+    {
+      "id": "preview",
+      "name": "图片预览",
+      "aliases": ["image preview", "看图"],
+      "input": {
+        "kind": "image-url",
+        "maxBytes": 1048576
+      }
+    }
+  ]
+}

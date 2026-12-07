@@ -4,7 +4,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, Blocks, HardDrive, Keyboard, ListTree, Search, Settings2, Upload } from '@lucide/vue'
 import type { DoubleTapKey, LocalPreferences, QueryEnvironment } from '../../shared/types'
 import { desktop, initialState, unwrap } from './api'
-import { packages, reason, type Listing } from './extensions'
+import { packages, reason, type InputRule, type Listing } from './extensions'
 import QuestionEndpointSettings from '../../../plugins/question-lookup/components/QuestionEndpointSettings.vue'
 import type { Preferences, Shortcuts } from '../../../plugins/clipboard/api'
 
@@ -21,6 +21,13 @@ const detail = computed(() => packageFile.value?.listing ?? list.value.find(item
 const installed = computed(() => list.value.filter(item => item.installed))
 const search = ref(''), category = ref(''), toast = ref(''), failure = ref(''), busy = ref(false), loading = ref(true)
 const categories = computed(() => [...new Set(list.value.map(item => item.manifest.category))])
+function inputRuleLabel(rule: InputRule): string {
+  switch (rule.kind) {
+    case 'json-container': return 'JSON 对象或数组'
+    case 'image-url': return 'HTTP(S) 图片网址（JPG、JPEG、PNG、WebP、GIF、BMP、SVG）'
+    case 'text-prefix': return `前缀 ${rule.prefix}`
+  }
+}
 const filtered = computed(() => list.value.filter(({ manifest: item }) => (!category.value || category.value === item.category) && `${item.name} ${item.description} ${item.features.flatMap(feature => [feature.name, ...feature.aliases]).join(' ')}`.toLowerCase().includes(search.value.trim().toLowerCase())))
 const localForm = reactive<LocalPreferences>({ ...initialState.preferences, doubleTapKey: null })
 const activeShortcut = ref<HTMLInputElement>()
@@ -286,7 +293,7 @@ onUnmounted(() => {
       <label class="manager-search"><Search :size="17" /><input v-model="search" placeholder="搜索名称或别名" aria-label="搜索名称或别名" /></label>
       <section v-for="item in filtered.filter(entry => entry.installed)" :key="item.manifest.id" class="detail-section">
         <h2 class="feature-plugin"><img :src="item.iconUrl" alt="" width="27" height="27" />{{ item.manifest.name }}</h2>
-        <div v-for="entry in item.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><span v-if="entry.input" class="wt-label">{{ entry.input.kind === 'json-container' ? 'JSON 对象或数组' : `前缀 ${entry.input.prefix}` }} · {{ entry.input.maxBytes.toLocaleString() }} B</span><button class="text-button" :disabled="busy || !item.enabled" @click="open(item, entry)">打开</button></div>
+        <div v-for="entry in item.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><span v-if="entry.input" class="wt-label">{{ inputRuleLabel(entry.input) }} · {{ entry.input.maxBytes.toLocaleString() }} B</span><button class="text-button" :disabled="busy || !item.enabled" @click="open(item, entry)">打开</button></div>
       </section>
       <p v-if="!loading && !filtered.some(item => item.installed)" class="quiet">没有符合条件的已安装功能</p>
     </div>

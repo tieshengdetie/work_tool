@@ -1,7 +1,7 @@
 use crate::{
     changed, commands,
     models::AppResult,
-    registry::{Package, Registry},
+    registry::{trim_image_url, InputRule, Package, Registry},
     windows, AppContext,
 };
 use rand::{distributions::Alphanumeric, Rng};
@@ -144,6 +144,11 @@ async fn launch_workspace(
             return Err("输入内容或大小不符合此功能的匹配规则".into());
         }
     }
+    let input = if matches!(feature.input, Some(InputRule::ImageUrl { .. })) {
+        input.map(|text| trim_image_url(&text).to_owned())
+    } else {
+        input
+    };
     let key = format!("{id}/{}", feature.id);
     let previous = if input.is_none() {
         runtimes
