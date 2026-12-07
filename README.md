@@ -1,14 +1,58 @@
 # WorkTool
 
-个人使用的 Windows / macOS 桌面工具箱，基于 **Tauri 2 + Vue 3 + TypeScript + Rust + SQLx**，无需独立后端服务。
+WorkTool 是 Windows 和 macOS 上的桌面工具箱。用全局快捷键唤起启动器，可以打开本机应用、查找插件，也可以直接处理剪贴板中的图片网址和 JSON。应用基于 **Tauri 2、Vue 3、TypeScript 和 Rust**，本机功能无需部署后端服务。
 
-## WorkTool 0.2
+[安装](#安装) · [快速上手](#快速上手) · [官方插件](#官方插件) · [从源码开发](#从源码开发) · [本机数据与凭据](#本机数据与凭据)
 
-全局快捷键、悬浮按钮和托盘主动作统一打开启动器。可以按名称、别名或输入内容查找功能，用方向键选中，按回车打开，按 Esc 返回。右键菜单提供固定与独立窗口。打开插件后，双击顶部标题栏可将当前工作区切换为独立窗口并最大化，再次双击可还原。悬浮按钮可拖动、吸边和记住位置。
+## 安装
 
-插件中心提供官方目录、本地 `.wtplugin` 导入、权限详情和安装管理。全新配置预装 JSON 工具，其他官方插件从目录安装。工作区返回启动器后保留会话，分离时沿用该页面实例。插件开发、独立打包、签名与平台进程协议见 [插件 SDK 指南](docs/plugins.md)。
+| 平台 | 安装方式 | 构建入口 |
+| --- | --- | --- |
+| macOS（Apple Silicon） | 打开 `.dmg`，将 `WorkTool.app` 拖入「应用程序」 | `npm run dist:mac` 或 [Build macOS Apple Silicon](.github/workflows/build-macos-arm64.yml) |
+| Windows（x64） | 运行 NSIS `.exe` 安装程序 | `npm run dist:win` 或 [Build and verify Windows](.github/workflows/build-windows.yml) |
 
-## 剪贴板
+使用 GitHub Actions 构建时，在工作流运行记录的 Artifacts 区域下载 `WorkTool-macOS-arm64` 或 `WorkTool-Windows-x64`。覆盖安装前，从托盘菜单选择「退出桌面工具」。插件与设置保存在应用安装目录之外，覆盖安装后可继续使用。
+
+macOS 安装包的最低系统版本为 12.0。Windows 版使用 WebView2。
+
+## 快速上手
+
+1. 打开 WorkTool。macOS 默认使用 `⌘ + Shift + Space`，Windows 默认使用 `Ctrl + Shift + Space`。也可以点击悬浮按钮或托盘图标唤起启动器。
+2. 输入功能名称、别名或本机应用名称。用方向键选中，按 `Enter` 打开。右键功能可固定到启动器，或在独立窗口打开。
+3. 从启动器右上角进入「插件中心」。新配置预装「JSON 工具」，其余官方插件可从目录安装。插件详情显示功能入口、权限和启用状态。选择「安装本地包」可导入 `.wtplugin` 文件。
+
+「所有功能」列出功能名称、别名和输入匹配规则。普通工作区按 `Esc` 返回启动器并保留当前页面，独立窗口按 `Esc` 关闭。双击工作区标题栏可分离并最大化窗口，再次双击可还原。悬浮按钮支持跨屏拖动，松手后吸附到当前屏幕边缘并记住位置。
+
+在「设置 → 桌面与快捷键」可更改组合键，也可选择一个修饰键，连续轻按并松开两次即可唤起。macOS 的双击按键唤起需要「隐私与安全性 → 输入监控」授权。
+
+## 官方插件
+
+| 插件 | 主要用途 |
+| --- | --- |
+| [图片预览](#图片预览) | 从剪贴板或手动加载图片网址，缩放和滚动查看 |
+| [截图](#截图) | 捕获窗口或区域，标注、遮挡、复制、保存 PNG、置顶 |
+| [剪贴板](#剪贴板) | 搜索、收藏和复用文本、图片及文件历史 |
+| [JSON 工具](#json-工具) | 校验、格式化、压缩、折叠和查看 JSON |
+| [身份验证器](#身份验证器) | 离线 TOTP、Google Authenticator 迁移和加密备份 |
+| [日历](#日历插件) | 农历、放假调休和本机日程 |
+| [天气](#天气) | 城市实况、逐小时天气和 10 天预报 |
+| [题目数据查询](#题目数据查询) | 查询题目、学生作答图和任务数据，查看重新批改结果 |
+
+### 图片预览
+
+在「插件中心」安装并启用「图片预览」，可通过 `图片预览`、`image preview` 或 `看图` 搜索打开。
+
+- **剪贴板自动打开**。复制一个 HTTP(S) 图片网址并唤起启动器。自动匹配检查路径最后一段的扩展名，支持 JPG、JPEG、PNG、WebP、GIF、BMP、SVG，忽略大小写并保留签名参数。例如 `https://example.com/photo.PNG?token=abc#view`。同一地址再次唤起时，可继续搜索，也可点击「剪贴板匹配」或按 `Enter` 手动打开。读到其他剪贴板文本后，原地址可以再次自动打开。
+- **手动加载**。在工作区粘贴 HTTP(S) 地址，按 `Enter` 或点「预览」。无图片后缀的 CDN 地址也可以提交，加载失败后可编辑地址并重试。
+- **缩放**。图片默认按比例适合窗口。双击显示原始尺寸，已按原始尺寸显示的小图会放大到 200%。再次双击或点「适合窗口」恢复。可用 `−`、`＋` 和滑块在原始尺寸的 10%～400% 之间手动缩放，放大后可滚动查看。
+
+### 截图
+
+安装并启用「截图」，从启动器搜索「截图」或 `screenshot`。在「设置 → 插件设置 → 截图」可录入全局快捷键。单击选中窗口，或拖动框选区域。截图支持矩形、箭头、文字和实心遮挡，可复制到剪贴板、保存为 PNG，或置顶到独立浮窗。
+
+macOS 首次截图如提示权限不足，在「系统设置 → 隐私与安全性 → 屏幕录制」授权 WorkTool，然后退出并重新打开。详细快捷键和操作见 [截图指南](docs/plugins.md#截图)。
+
+### 剪贴板
 
 在「插件中心」安装官方「剪贴板」，通过启动器搜索「剪贴板」或「悬浮剪贴板」。第一次使用时点击「开启记录」。在原应用复制内容后唤起剪贴板，搜索并选择条目，按 Enter 或双击即可写回系统剪贴板并尝试粘贴到唤起前的窗口。若无法确认焦点或系统禁止发送按键，界面会提示手动粘贴。macOS 自动粘贴需要在「系统设置 → 隐私与安全性 → 辅助功能」授权 WorkTool。
 
@@ -18,9 +62,15 @@
 
 普通历史默认最多 500 条、128 MiB，可在「历史记录」中修改上限或暂停记录。单条内容上限为 32 MiB。关闭窗口后后台仍可记录，停用、卸载或退出 WorkTool 时停止。加密历史保存在应用配置目录的 `clipboard-history.enc`，密钥位于系统凭据库，清空历史时默认保留收藏。卸载保留本机历史，可在插件详情中清除存储数据。
 
-## 身份验证器
+### JSON 工具
 
-「身份验证器」支持离线 TOTP 动态验证码，可从应用中心、悬浮应用列表或独立窗口使用。添加账号时，手动输入服务提供的 Base32 密钥，粘贴 `otpauth://totp/` 链接，或选择／读取剪贴板中的二维码图片。默认 SHA1、6 位、30 秒，也支持 SHA256、SHA512、8 位及自定义周期；链接中的参数会自动读取。支持 Google Authenticator 导出账号的 `otpauth-migration://offline?data=…` 单账号／多账号迁移码；暂不支持 HOTP 和摄像头。
+「JSON 工具」支持行号、节点折叠、格式化（Alt + F）、压缩、复制和粘贴。启动器识别合法的 JSON 对象或数组，单次匹配最多 1 MiB。匹配内容只交付给本次运行，保留大整数原值。返回启动器或分离时，当前编辑保留在工作区内存中。
+
+JSON 工具和题目查询的 JSON 编辑器共用图片网址悬浮预览：根据图片原始宽高比调整弹窗，最大宽度 1100 像素，并随窗口尺寸缩放。图片铺满弹窗，完整显示内容；加载中或失败时显示提示。
+
+### 身份验证器
+
+「身份验证器」支持离线 TOTP 动态验证码，在插件中心安装后，可从启动器打开或使用独立窗口。添加账号时，手动输入服务提供的 Base32 密钥，粘贴 `otpauth://totp/` 链接，或选择／读取剪贴板中的二维码图片。默认 SHA1、6 位、30 秒，也支持 SHA256、SHA512、8 位及自定义周期；链接中的参数会自动读取。支持 Google Authenticator 导出账号的 `otpauth-migration://offline?data=…` 单账号／多账号迁移码；暂不支持 HOTP 和摄像头。
 
 从 Google Authenticator 导入：在手机中选择「转移账号 → 导出账号」，选择需要迁移的 TOTP 账号；在 WorkTool 的「添加账号 → 二维码」中选择二维码图片，或读取剪贴板图片，也可在「认证链接」中粘贴迁移链接。兼容迁移版本 0、1、2，逐项校验账号类型、算法、验证码位数及密钥；不支持的版本会显示实际版本号。若一次导出有多张二维码，请逐张导入同一次导出的全部二维码；支持乱序接收，重复图片不会重复计数，收齐后一次性保存全部账号并去重。同一截图中的多张码也可一起识别。未收齐时显示已接收数量和缺少的页码，可关闭窗口中的添加对话框后继续；未完成的进度只保留在本次应用运行的内存中，最多 10 分钟，退出应用后须重导。「清空迁移进度」可放弃当前批次并开始新的导出。含 HOTP、未知算法或损坏数据时明确报错，该次导入不会部分写入账号。
 
@@ -32,72 +82,9 @@
 
 验证码计算通过 [RFC 6238 Appendix B](https://www.rfc-editor.org/rfc/rfc6238#appendix-B) 三种算法的全部标准向量验证。二维码导入使用 [rqrr](https://docs.rs/rqrr/0.10.1/rqrr/)，Google 迁移载荷字段参考 [Aegis 的协议定义](https://github.com/beemdevelopment/Aegis/blob/master/app/src/main/proto/google_auth.proto)，使用 Protobuf 库 prost 在本机解析；备份密钥派生使用 [RustCrypto Argon2](https://docs.rs/argon2/0.5.3/argon2/)。
 
-## JSON 工具
+### 日历插件
 
-JSON 工具和题目查询的 JSON 编辑器共用图片网址悬浮预览：根据图片原始宽高比调整弹窗，最大宽度 1100 像素，并随窗口尺寸缩放。图片铺满弹窗，完整显示内容；加载中或失败时显示提示。
-
-「JSON 工具」支持行号、节点折叠、格式化（Alt + F）、压缩、复制和粘贴。启动器识别合法的 JSON 对象或数组，单次匹配最多 1 MiB。匹配内容只交付给本次运行，保留大整数原值。返回启动器或分离时，当前编辑保留在工作区内存中。
-
-## 环境准备
-
-- Node.js 20.19+（或 22.12+）及 npm。
-- Rust stable（至少 1.90）/ MSVC 工具链。
-- Windows：Visual Studio C++ Build Tools、Windows SDK 和 WebView2。
-- macOS：Xcode Command Line Tools；发布签名和公证需要对应 Apple 开发者配置。
-
-```sh
-npm ci
-npm run dev
-```
-
-如果本机工具链安装在本项目 `.tools` 中（此次开发环境采用的方式），Windows 可使用：
-
-```powershell
-npm run dev:local
-npm run pack:local
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tauri-local.ps1 -Action check
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tauri-local.ps1 -Action test
-```
-
-`.tools` 是本机开发工具，不会进入仓库或安装包。其他机器正常安装 Rust 即可。
-
-## 检查与打包
-
-```sh
-npm run typecheck
-npm test
-npm run test:rust
-npm run build
-npm run pack
-```
-
-Windows 安装包：`npm run dist:win`。macOS 上执行 `npm run dist:mac` 生成 DMG。产物位于 `src-tauri/target/release/bundle/`。本机 Windows 构建不代表 macOS 已实机验证。
-
-Apple Silicon（M 系列，包括 M5）可在 GitHub Actions 手动运行 `Build macOS Apple Silicon` 工作流，生成 `aarch64-apple-darwin` 的 DMG 并从工作流 Artifacts 下载。该包未配置 Apple Developer 签名与公证，首次打开可能需要在系统设置中允许。
-
-Windows 测试安装包使用 `npm run dist:win:debug`，产物位于 `src-tauri/target/debug/bundle/nsis/`。打包工具缓存在 `src-tauri/target/.tauri/`，不进入仓库。打包前退出运行中的 WorkTool，避免可执行文件被占用。
-
-Windows 的正式版和测试版均使用图形程序入口，启动时不附带命令行窗口。关闭主面板后悬浮按钮和托盘继续运行，通过托盘菜单「退出桌面工具」结束应用。
-
-插件设置、快捷键和悬浮按钮位置保存在应用安装目录之外，重新安装 WorkTool 后可继续使用。升级后首次启动会清理已下线的「工作区连通检查」的安装记录。
-
-双屏拖动以鼠标所在屏幕为准：靠近屏幕边缘时按钮保持完整可见，鼠标越过屏幕交界才切换显示器；松手后吸附在所选屏幕的左右边缘。位置按本机物理坐标保存，并兼容不同屏幕缩放比例。
-
-仅查看界面：`npm run dev:web`，访问终端给出的本地地址。接口查询、保存配置和控制桌面窗口需在桌面应用中使用。
-
-## 首次使用
-
-打开 WorkTool 后在启动器搜索功能，或通过右上角进入插件中心与设置。「所有功能」按插件列出名称、别名和输入规则。
-
-「管理中心」始终固定显示。其他应用可以点击图标右上角的星标进行固定或取消固定。收藏、最近使用、日程和普通插件设置保存在本机。
-
-1. 从「设置 → 本机存储」选择存储目录。应用会复制现有数据并启用新位置，原目录留有备份。旧版仅存在 MySQL 中的数据仍在原库，需要另行导出。
-2. 从「设置 → 桌面与快捷键」录入全局组合键并保存。也可以在「双击按键唤起」选择 `Ctrl`、`Shift`、`Option`／`Alt` 或 `Command`／`Windows`，快速按下并松开同一个键两次即可唤起。macOS 需要在系统设置的「隐私与安全性 → 输入监控」中允许 WorkTool。
-3. 在「管理中心 → 设置 → 插件设置 → 题目数据查询」中选择测试环境或正式环境，按需修改接口地址。插件顶部的「接口地址设置」会编辑当前查询环境。
-
-## 日历插件
-
-在应用列表打开「日历」，无需接口认证，可离线查看。界面提供周一开始的月历、农历、节日、节气，以及中国大陆法定节假日的放假调休标记：红色「休」表示放假或连休，灰色「班」表示调休上班。
+从启动器打开「日历」，无需接口认证，可离线查看。界面提供周一开始的月历、农历、节日、节气，以及中国大陆法定节假日的放假调休标记：红色「休」表示放假或连休，灰色「班」表示调休上班。
 
 点击日期可在月历下方新增、查看、编辑或删除当天日程，支持标题、全天／时间段与备注；有日程的日期显示紫色数量标记。日程和开关设置保存在本机。多个窗口修改同一日程时会检查冲突，重新载入后再编辑。
 
@@ -105,25 +92,18 @@ Windows 的正式版和测试版均使用图形程序入口，启动时不附带
 
 顶部可选择年份、月份或假期；选择假期自动定位对应日期，切换年份时沿用所选假期。支持左右翻月、「今天」返回当前日期、点击相邻月份日期跳转；日期区域支持方向键、Home / End 与 PageUp / PageDown。下方可在本月／全年假期安排之间切换，查看放假天数和补班日期；倒计时从今天计算，跨年定位下一个已收录的假期。点击日期查看农历、干支生肖与黄历民俗参考。
 
-农历由打包在应用中的 MIT 开源库 [lunar-javascript](https://github.com/6tail/lunar-javascript) 计算，日历可选择 1901—2100 年。放假安排独立维护在 `plugins/calendar/calendar-holidays.ts`，目前按国务院办公厅通知收录 [2025 年](https://www.gov.cn/zhengce/zhengceku/202411/content_6986383.htm)、[2026 年](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)、[2027 年](https://www.gov.cn/zhengce/content/202611/content_7085101.htm)。其他年份显示「官方放假调休安排尚未收录」，不推算法定放假与调休上班；节日、节气与公司大小周仍可正常显示。后续年份需更新内置官方安排，运行时不向外部服务发送请求。插件支持主面板、独立窗口和应用列表入口，不需要外部数据源配置。
+农历由打包在应用中的 MIT 开源库 [lunar-javascript](https://github.com/6tail/lunar-javascript) 计算，日历可选择 1901—2100 年。放假安排独立维护在 `plugins/calendar/calendar-holidays.ts`，目前按国务院办公厅通知收录 [2025 年](https://www.gov.cn/zhengce/zhengceku/202411/content_6986383.htm)、[2026 年](https://www.gov.cn/zhengce/zhengceku/202511/content_7047091.htm)、[2027 年](https://www.gov.cn/zhengce/content/202611/content_7085101.htm)。其他年份显示「官方放假调休安排尚未收录」，不推算法定放假与调休上班；节日、节气与公司大小周仍可正常显示。后续年份需更新内置官方安排，运行时不向外部服务发送请求。插件支持工作区和独立窗口。
 
-## 凭据与公共仓库
+### 天气
 
-连接配置由界面运行时输入。Rust 将**整份连接配置**使用 AES-256-GCM 加密，再写入系统应用配置目录中的 `worktool-config.json`。每次加密使用随机 nonce，密文包含完整性校验；随机密钥通过系统凭据库保存（Windows Credential Store / macOS Keychain）。
+从插件中心安装「天气」，搜索城市可查看实况、逐小时预报和未来 10 天预报。首次使用时，在插件右上角打开「天气设置」，填写和风天气的 API Host、开发者 ID、项目 ID、凭据 ID 和 Ed25519 私钥。可选填高德 Web 服务 Key，以启用 IP 定位。私钥和高德 Key 保存在本机系统凭据库。
 
-成功读取或创建加密密钥后，应用在本次运行的内存中复用密钥，避免界面刷新、窗口聚焦和插件查询反复访问钥匙串。退出应用后缓存失效。macOS 本地安装包默认使用 ad hoc 签名；更新应用后，系统仍可能再次要求钥匙串授权。确认是 WorkTool 访问 `com.worktool.desktop` 时，可输入 Mac 登录密码并选择「始终允许」。跨版本保持稳定的应用身份需要配置同一开发者证书签名。
+### 题目数据查询
 
-默认配置目录使用 Tauri `app_config_dir()`，通常为 Windows `%APPDATA%/com.worktool.desktop` 或 macOS `~/Library/Application Support/com.worktool.desktop`。自定义目录保存 `worktool-config.json`，验证器保险库、插件安装文件和目录设置保存在默认目录。页面只能获取去除密码的连接资料，密码只在保存和测试时提交给 Rust。
+插件包含「题目数据查询」「学生作答图查询」「任务数据查询」三个标签页。先在顶部选择测试或正式环境，再用「接口地址设置」检查该环境的接口地址。学生作答图和任务查询可在「接口认证」手动输入凭据或粘贴 cURL。作答图页面也支持手动载入图片和粘贴 JSON 渲染。
 
-不要提交实际配置、密钥、SQL 数据转储或凭据日志。`.gitignore` 已排除本机配置、密钥、构建产物、工具链和测试输出。复制加密配置文件到另一台电脑无法代替重新输入连接配置。系统凭据存储不可用时，应用返回错误，不回退到明文存储。凭据保护不能防御已控制当前登录账号的恶意程序。
-
-## 结构
-
-- `src/renderer/` 包含启动器、插件中心、设置及工作区顶栏。
-- `src-tauri/` 包含原生窗口、包注册表、宿主服务和 IPC。
-- `plugins/` 包含各自的清单、图标、Vue 入口，以及需要的独立 Rust 工作进程。
-
-## 题目数据查询
+<details>
+<summary>题目记录、查询环境与接口认证</summary>
 
 「题目数据查询」会从系统剪贴板识别 `question_id` / `questionId` 和 `scan_req_id` / `scanReqId`。默认通过题目数据接口 `POST /dream-qwen/v1/recognize/GetStudentSingleQuestionData` 查询，测试环境地址为 `https://api.ebag-test.readboy.com/dream-qwen/v1/recognize/GetStudentSingleQuestionData`，正式环境地址去掉 `-test`。接口返回的 `processed_data` 和 `judge_req_resps` 会分别显示；只有 question_id 时只查询预处理数据，填写两个编号时同时查询两类数据。接口返回的 `RequestJson` / `ResponseJson` 会自动解包为 JSON，`CreateTime` / `UpdateTime` 会直接显示时间字符串。
 
@@ -139,6 +119,11 @@ Windows 的正式版和测试版均使用图形程序入口，启动时不附带
 
 学生作答图接口失败时，页面显示请求环境、接口地址、查询编号、HTTP 状态及服务端响应正文；业务错误保留业务码、错误详情和追踪编号。网络异常显示底层错误链，便于区分 DNS、连接、证书和超时问题。错误文本按多行显示并可选择复制，较长响应最多显示 8000 个字符；当前令牌和 JSON 中的令牌、密码等认证字段会先隐藏再显示。
 
+</details>
+
+<details>
+<summary>学生作答图、题框和答题框</summary>
+
 查询后可以切换第一面、第二面，默认以 50% 显示有批改结果的 `merged_image_url`，也可查看 OCR 图片（`draw_ocr_image`）和题目框图；无批改结果图时优先显示题目框图。题目框使用每页 `correct_url` 作为底图，以 `question_answer_infos.card_index` 匹配 `student_urls.index`，使用 `question_location.question_location` 中的矩形和 `image_size` 做比例定位；跨页题目的每页坐标分别绘制。点击题框右上角的题目编号会切换到题目数据查询 Tab，携带该题目编号与生成这批图片时的扫描编号，自动查询处理数据和判题结果；旁边的复制图标仍可复制编号。图片支持缩放、双击放大和全屏查看，切换正反面时恢复默认 50%。
 
 图片和题目页码兼容 `0、1` 与 `1、2` 两种格式。根据整份响应中的 `student_urls.index` 和 `card_index` 判断起始值后，统一对应界面上的第一面、第二面，`0` 不再当成缺省值。答题框的 `page_num` 单独判断是否从 `0` 开始，兼容 `card_index` 从 `0` 开始但 `page_num` 从 `1` 开始的响应；缺少 `page_num` 时沿用转换后的题目页码。
@@ -147,6 +132,11 @@ Windows 的正式版和测试版均使用图形程序入口，启动时不附带
 
 题目框图默认同时展示红色题框和蓝色答题框，两个图层可独立开关。当接口 `data.card_type = 2`（二维码题卡）时，题框和答题框（包括子题、正反页）的 x、y 坐标均加上原图 25 像素，宽高不变，然后再按图片显示比例缩放。答题框读取 `question_location.blanks_location`，优先使用每个答题框的 `page_num`，缺省时使用所属题目的 `card_index`，以原图尺寸按比例绘制，缩放时保持对齐；跨页记录中重复的同一答题框只绘制一次。蓝色答题框左上角显示接口返回的 `blank_index`，缺失编号时保留框线。所有图片视图均支持左右箭头翻面，全屏查看时同样可用，翻面保持当前图片类型；对应类型缺图时显示暂无图片。
 
+</details>
+
+<details>
+<summary>任务列表与学生作答详情</summary>
+
 「任务数据查询」标签支持手动输入 `task_id`，先通过当前环境的 `GET /ai-learning/api/v2/taskCenterNew/getTaskBaseInfo` 获取班级，自动选择首个班级，再通过 `GET /ai-learning/api/v2/taskCenterNew/gradeOfDetail` 查询学生列表。可切换班级，填写学生姓名后点击「筛选学生」或回车，姓名通过 `student_name` 发送到接口；留空查询全部。表格沿用原任务页的序号、学生、学生 ID、完成状态、提交时间、得分率、批改状态，有小组数据时显示所属小组，不提供操作列；提交时间、得分率、批改状态支持排序。切换插件或标签后保留结果，切换环境或修改任务 ID 时清空旧任务数据，忽略旧请求的迟到响应。两个接口分别使用当前环境配置的地址，与学生作答图共用当前环境的四个认证头。两个标签均可手动填写认证信息或粘贴 cURL。接口错误显示环境、地址、查询参数、HTTP 状态及业务响应，并隐藏令牌。
 
 任务列表上方的「任务基础信息」展示发布时间、截止时间、任务类型、批改方式、错题重练是否开启，以及接口返回的重练时间、范围、推送方式、发布人、题目总数、答案公布和补交设置；可展开基础信息的完整 JSON。零日期显示 `--`，接口没有返回重练配置字段时标记「未返回」。
@@ -154,6 +144,11 @@ Windows 的正式版和测试版均使用图形程序入口，启动时不附带
 点击学生行或学生姓名进入当前学生的「作答详情」，返回列表保留班级、姓名筛选和列表结果。先请求 `GET /ai-learning/api/v2/taskCenterNew/getResourceByTaskId?task_id=…&student_id=…&list_type=1&wrong_tag=0`，再对每个题目资源请求 `GET /ai-learning/api/v2/taskCenterNew/taskStudyReport?task_id=…&student_id=…&resource_id=…&retrain=0`，显示原任务作答。认证继续使用当前环境保存的四个请求头，学生编号只作为查询参数传递。全部资源自动查询，最多并发三个；资料资源保留在目录中，单个资源失败显示具体错误并支持独立重试。
 
 作答详情左侧按资源、大题、小题组织目录，支持按题目 ID（含小题 ID）即时搜索筛选，匹配小题时保留所属大题。右侧显示当前题目或小题的完整作答 JSON，保留接口的全部字段及 `response`、`response_url` 等字段的原始字符串，支持行号、折叠、复制及直接图片网址悬浮预览；也可展开题目信息和资源完整报告。小题按 ID 对应 `sub_question_info` 或 `children_response`，不依赖返回顺序；题库存在但缺少作答的小题标记「未返回作答」，不生成虚假作答。切换插件或查询标签保留学生详情，关闭详情或切换任务／环境时忽略旧请求，停止启动后续资源请求。
+
+</details>
+
+<details>
+<summary>重新批改、结果渲染与单题 OCR</summary>
 
 「题目数据查询」保留记录旁的「重新批改」按钮。点击记录按钮会使用该记录的原始 RequestJson 请求当前环境配置的重新批改接口，在同一页面的「重批接口响应」中展示完整 JSON，支持行号、折叠和复制。默认地址为 `http://localhost:8993/v2/recognize/machine/Judge/public`。旧版保存的重批 host 会自动转换为完整地址。public 接口不发送 token、user_id、user_type、platform；HTTP、业务和网络错误会显示具体详情。「本次 RequestJson」使用与其他请求文本框一致的整行输入框，支持手动编辑／粘贴和读取剪贴板，执行重批提交当前编辑内容并保留原始大整数。接口响应上方提供「重批渲染」，点击自动跳转到学生作答图查询的重批渲染视图、填入响应并渲染，默认收起 JSON 输入区。自动看图使用本次实际提交请求中的 `stu_paper_image`，按原始页序和图片加载尺寸绘制；没有地址时复用同一扫描的现有图片，或在扫描／作业编号与认证齐全时自动查询图片。缺少编号时保留响应并提示补全，查询成功后自动渲染。未提交的后续编辑不会改变已返回响应所关联的原图。
 
@@ -165,6 +160,76 @@ Windows 的正式版和测试版均使用图形程序入口，启动时不附带
 
 图片功能栏无需先查询或配置接口认证即可使用，五种图片模式均可直接切换。单题渲染使用粘贴 JSON 自带的 `picture_url`。整卷原图可通过「手动载入图片」输入每行一页的 HTTP/HTTPS 地址、含 `stu_paper_image` 的请求或含 `student_urls` 的完整图片响应 JSON；载入完整响应时同时读取 OCR 图片、批改图与题框。重批响应可先粘贴解析，再手动载入原图进行绘制。单题答题框采用加粗蓝色实线外沿，OCR 采用加粗玫红虚线，两框重合时也可区分，OCR 文本标签使用同色背景。
 
+</details>
+
+## 从源码开发
+
+### 环境准备
+
+- Node.js 20.19+ 或 22.12+，以及 npm。
+- Rust 1.90 或以上版本的稳定工具链。
+- Windows 需要 MSVC C++ Build Tools、Windows SDK 和 WebView2。
+- macOS 需要 Xcode Command Line Tools。
+
+```sh
+npm ci
+npm run dev
+```
+
+`npm run dev:web` 可在浏览器查看前端界面。访问终端输出的地址即可。插件宿主、原生窗口、系统剪贴板与本机配置读写需要通过桌面应用运行。
+
+如果在 Windows 将工具链装在项目的 `.tools` 目录，可使用项目的 PowerShell 脚本启动、检查和打包。
+
+```powershell
+npm run dev:local
+npm run pack:local
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tauri-local.ps1 -Action check
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/tauri-local.ps1 -Action test
+```
+
+### 检查与打包
+
+```sh
+npm run typecheck
+npm test
+npm run test:rust
+```
+
+| 目标 | 命令 | 产物 |
+| --- | --- | --- |
+| 构建前端及官方插件 | `npm run build` | `dist/` 和 `.worktool-packages/official/` |
+| 构建桌面程序 | `npm run pack` | `src-tauri/target/release/` 下的可执行文件 |
+| macOS DMG | `npm run dist:mac` | `src-tauri/target/release/bundle/dmg/` |
+| Windows NSIS | `npm run dist:win` | `src-tauri/target/release/bundle/nsis/` |
+| Windows 调试安装包 | `npm run dist:win:debug` | `src-tauri/target/debug/bundle/nsis/` |
+
+指定 `--target` 时，Cargo 会在 `target/` 下增加以目标平台命名的目录。macOS 本地包默认使用 ad hoc 签名。正式分发可使用 Apple Developer 证书签名并配置公证凭据。
+
+`npm run plugins:official` 可单独构建官方插件包。开发本地插件时，可运行 `npm run plugin:build -- plugins/example-notes`。包格式、SDK、签名和平台工作进程见 [插件 SDK 指南](docs/plugins.md)。
+
+### 结构
+
+| 路径 | 内容 |
+| --- | --- |
+| `src/renderer/` | 启动器、插件中心、设置及工作区界面 |
+| `src/shared/` | 前端与插件使用的类型、客户端和输入校验 |
+| `src-tauri/` | Rust 宿主、原生窗口、插件注册表及 IPC |
+| `plugins/` | 官方插件、SDK 和独立 Rust 工作进程 |
+| `scripts/` | 插件打包和 Windows 本地开发脚本 |
+| `tests/` | TypeScript 回归测试及与 Rust 共用的测试样例 |
+
+## 本机数据与凭据
+
+默认配置目录由 Tauri `app_config_dir()` 决定。Windows 通常使用 `%APPDATA%/com.worktool.desktop`，macOS 通常使用 `~/Library/Application Support/com.worktool.desktop`。
+
+快捷键、收藏、最近使用、日程和普通插件设置写入 `worktool-config.json`。如需迁移，可在「设置 → 本机存储」选择目录。迁移成功后应用从新目录读取配置，并尝试在原目录生成备份。插件安装记录、剪贴板历史、验证器保险库和存储位置设置继续使用默认配置目录。旧版仅存于 MySQL 的数据需要从原库另行导出。
+
+题目数据查询的接口凭据使用 AES-256-GCM 加密后写入配置，密钥由 Windows Credential Store 或 macOS Keychain 保存。身份验证器和剪贴板使用各自的加密文件和系统凭据。macOS 使用 ad hoc 签名覆盖安装后，系统可能再次要求钥匙串授权。核对请求来自 WorkTool，再按系统提示授权。
+
+向仓库提交变更时，将本机配置、账号密钥、SQL 数据转储与含凭据的日志保留在本机。跨设备迁移身份验证器账号时，可使用插件内的加密备份。
+
 ## 验证记录
 
-本次重构的构建产物、回归结果和实机范围见 [0.2.0 验收记录](docs/refactor-validation.md)。
+WorkTool 0.2.11 已在 Apple Silicon Mac 上完成 DMG 校验和覆盖安装，并通过「图片预览」加载公开 HTTPS 图片。
+
+0.2.0 重构的构建产物、回归结果和实机范围见 [0.2.0 验收记录](docs/refactor-validation.md)。

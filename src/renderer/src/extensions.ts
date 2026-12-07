@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core'
+import { parseHttpUrl } from '../../shared/http-url'
 
-export type InputRule = { kind: 'json-container'; maxBytes: number } | { kind: 'text-prefix'; prefix: string; maxBytes: number }
+export type InputRule = { kind: 'json-container' | 'image-url'; maxBytes: number } | { kind: 'text-prefix'; prefix: string; maxBytes: number }
 export interface Feature { id: string; name: string; aliases: string[]; input?: InputRule | null }
 export interface Manifest { id: string; name: string; version: string; description: string; category: string; permissions: string[]; features: Feature[] }
 export interface Listing { manifest: Manifest; iconUrl: string; source: 'official' | 'local'; installed: boolean; enabled: boolean; catalogVersion: string | null; running: number }
@@ -26,9 +27,14 @@ export function keywordMatch(entry: Entry, query: string): boolean {
 export function inputMatches(index: Entry[], text: string): Entry[] {
   const bytes = new TextEncoder().encode(text).length
   let json: boolean | undefined
+  let image: boolean | undefined
   return index.filter(({ feature: { input } }) => {
     if (!input || bytes > input.maxBytes) return false
     if (input.kind === 'text-prefix') return text.trimStart().startsWith(input.prefix)
+    if (input.kind === 'image-url') {
+      image ??= /\.(?:jpg|jpeg|png|webp|gif|bmp|svg)$/i.test(parseHttpUrl(text)?.pathname ?? '')
+      return image
+    }
     if (json === undefined) {
       const candidate = text.trim()
       try { json = /^[{[]/.test(candidate) && JSON.parse(candidate) !== null } catch { json = false }

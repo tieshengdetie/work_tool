@@ -12,7 +12,7 @@ npm run plugins:official
 
 单插件构建输出到 `.worktool-packages/`，官方目录输出到 `.worktool-packages/official/`。在 WorkTool 启动器中打开「插件中心」，选择「安装本地包」，检查清单与权限后点击「安装」。安装提交后启动器立即重新索引。示例可用 `随手记`、`便签` 或 `notes` 搜索。卸载保留存储数据。同一插件 ID 重新安装后继续读取原有键值。需要删除时在卸载前打开插件详情，单独选择「清除存储数据」。
 
-清单中的 `id` 和 `features[].id` 使用小写 ASCII 字母、数字与短横线，必须以字母开头，最多 48 字符。插件内的功能 ID 必须唯一。更新时沿用这两个 ID 并提升 `version`。`minimumSdk` 是最低可用的 SDK 版本，当前宿主支持 `1.0.0`。`features` 的顺序决定默认入口，每个入口有 `name`、`aliases` 和可选的 `input`。`json-container` 匹配 JSON 对象与数组，`text-prefix` 匹配指定 `prefix`。规则使用 `maxBytes` 限制原始 UTF-8 数据，最大 1 MiB。
+清单中的 `id` 和 `features[].id` 使用小写 ASCII 字母、数字与短横线，必须以字母开头，最多 48 字符。插件内的功能 ID 必须唯一。更新时沿用这两个 ID 并提升 `version`。`minimumSdk` 是最低可用的 SDK 版本，当前宿主支持 `1.0.0`。`features` 的顺序决定默认入口，每个入口有 `name`、`aliases` 和可选的 `input`。`json-container` 匹配 JSON 对象与数组，`text-prefix` 匹配指定 `prefix`。`image-url` 匹配单个 HTTP 或 HTTPS 图片网址，检查路径最后一段的 JPG、JPEG、PNG、WebP、GIF、BMP、SVG 后缀，忽略后缀大小写。传给插件的图片网址会去除首尾空白并保留原有查询参数和片段。规则使用 `maxBytes` 限制原始 UTF-8 数据，最大 1 MiB。
 
 `.wtplugin` 是版本为 `1` 的 JSON 容器。`files` 按文件名存储 `data` 和 `sha256`，数据使用 Base64 编码。清单、PNG 图标、单个 IIFE 脚本和 CSS 为必备文件。资源名称使用普通文件名。宿主验证版本、来源、哈希、图标和资源路径后写入新版本包，再原子替换注册表。更新或卸载前需要关闭该插件的工作区。宿主拒绝降级，校验失败时继续使用已安装版本。
 

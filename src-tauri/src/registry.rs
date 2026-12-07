@@ -70,6 +70,10 @@ pub enum InputRule {
         #[serde(rename = "maxBytes")]
         max_bytes: usize,
     },
+    ImageUrl {
+        #[serde(rename = "maxBytes")]
+        max_bytes: usize,
+    },
     TextPrefix {
         prefix: String,
         #[serde(rename = "maxBytes")]
@@ -79,7 +83,9 @@ pub enum InputRule {
 impl InputRule {
     fn limit(&self) -> usize {
         match self {
-            Self::JsonContainer { max_bytes } | Self::TextPrefix { max_bytes, .. } => *max_bytes,
+            Self::JsonContainer { max_bytes }
+            | Self::ImageUrl { max_bytes }
+            | Self::TextPrefix { max_bytes, .. } => *max_bytes,
         }
     }
     pub fn matches(&self, text: &str) -> bool {
@@ -93,9 +99,44 @@ impl InputRule {
                 matches!(text.as_bytes().first(), Some(b'{' | b'['))
                     && serde_json::from_str::<serde::de::IgnoredAny>(text).is_ok()
             }
+            Self::ImageUrl { .. } => image_url_matches(text),
             Self::TextPrefix { prefix, .. } => text.trim_start().starts_with(prefix),
         }
     }
+}
+
+fn url_whitespace(c: char) -> bool {
+    // Match JavaScript String.trim() and the whitespace class used by the renderer.
+    (c.is_whitespace() && c != '\u{0085}') || c == '\u{feff}'
+}
+
+pub(crate) fn trim_image_url(text: &str) -> &str {
+    text.trim_matches(url_whitespace)
+}
+
+fn image_url_matches(text: &str) -> bool {
+    let address = trim_image_url(text);
+    let Some((scheme, rest)) = address.split_once("://") else {
+        return false;
+    };
+    if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        || matches!(rest.as_bytes().first(), None | Some(b'/' | b'?' | b'#'))
+        || address.chars().any(|c| url_whitespace(c) || c.is_control() || c == '\\')
+    {
+        return false;
+    }
+    let Ok(url) = url::Url::parse(address) else {
+        return false;
+    };
+    url.path()
+        .rsplit('/')
+        .next()
+        .and_then(|segment| segment.rsplit_once('.'))
+        .is_some_and(|(_, extension)| {
+            ["jpg", "jpeg", "png", "webp", "gif", "bmp", "svg"]
+                .iter()
+                .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+        })
 }
 
 #[derive(Deserialize)]
@@ -843,12 +884,41 @@ mod tests {
 
     #[test]
     fn input_matching_checks_shape_and_utf8_byte_limit() {
-        let rule = InputRule::JsonContainer { max_bytes: 32 };
-        assert!(rule.matches(r#"{"id":18446744073709551615}"#));
-        assert!(rule.matches(" [1, 2]\n"));
-        assert!(!rule.matches("42"));
-        assert!(!rule.matches("{invalid}"));
-        assert!(!rule.matches(&format!("[\"{}\"]", "中".repeat(10))));
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("../../tests/fixtures/input-matching.json")).unwrap();
+        for case in cases {
+            let rule: InputRule = serde_json::from_value(json!({
+                "kind": case["kind"],
+                "maxBytes": case["maxBytes"],
+            }))
+            .unwrap();
+            assert_eq!(
+                rule.matches(case["text"].as_str().unwrap()),
+                case["matches"].as_bool().unwrap(),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_image_preview_can_be_installed_and_disabled() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::open(directory.path()).unwrap();
+        let id = "image-preview";
+        assert!(registry.installed(id).is_none());
+        let package = registry.official[id].clone();
+        assert!(package.manifest.permissions.contains("images.remote"));
+        registry.install(package, None).unwrap();
+        let package = registry.installed(id).unwrap();
+        let rule = package.manifest.features[0].input.as_ref().unwrap();
+        assert!(matches!(rule, InputRule::ImageUrl { .. }));
+        let address = "https://example.com/photo.PNG?token=%2b+abc#view";
+        let input = format!(" \n{address}\r\n");
+        assert!(rule.matches(&input));
+        assert_eq!(trim_image_url(&input), address);
+        registry.toggle(id, Some(false)).unwrap();
+        assert!(registry.installed(id).is_none());
     }
 }
 

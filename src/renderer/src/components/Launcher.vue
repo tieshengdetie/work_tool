@@ -22,9 +22,10 @@ const menu = ref<{ tile: PluginTile; x: number; y: number }>()
 const index = computed(() => entries(plugins.value))
 const input = computed(() => query.value || suggested.value)
 const contentMatches = computed(() => input.value ? inputMatches(index.value, input.value) : [])
+const imageMatch = computed(() => contentMatches.value.find(entry => entry.key === 'image-preview/preview'))
 const clipboardMatch = computed(() => {
   if (!suggested.value || query.value) return
-  return contentMatches.value.find(entry => entry.key === 'json-tools/match') ?? contentMatches.value[0]
+  return imageMatch.value ?? contentMatches.value.find(entry => entry.key === 'json-tools/match') ?? contentMatches.value[0]
 })
 const clipboardPreview = computed(() => {
   if (!clipboardMatch.value) return ''
@@ -85,7 +86,9 @@ let listRevision = 0
 let appsRevision = 0
 let catalogReady = Promise.resolve()
 let clipboardPending = false
+let allowAutoOpen = false
 let queuedEnter = false
+let lastAutoOpened: string | undefined
 async function refreshApps() {
   const revision = ++appsRevision
   appsLoading.value = true
@@ -124,8 +127,10 @@ async function refresh() {
   ])
 }
 async function shown(firstOpen = false) {
+  if (busy.value) return
   const revision = ++generation
   clipboardPending = true
+  allowAutoOpen = true
   queuedEnter = false
   query.value = ''; suggested.value = ''; menu.value = undefined; selected.value = ''; error.value = ''
   void refresh()
@@ -134,31 +139,46 @@ async function shown(firstOpen = false) {
   await nextTick()
   if (revision !== generation) return
   if (body.value) body.value.scrollTop = 0
-  search.value?.focus()
+  if (allowAutoOpen) search.value?.focus()
   const result = await desktop.readClipboard()
+  if (revision !== generation) return
+  const address = result.ok ? result.data.trim() : undefined
+  if (result.ok && address !== lastAutoOpened) lastAutoOpened = undefined
   // A catalog update may supersede the one started by this invocation.
-  while (revision === generation) {
+  while (revision === generation && clipboardPending) {
     const catalog = catalogReady
     await catalog
     if (catalog === catalogReady) break
   }
-  if (revision !== generation) return
-  clipboardPending = false
+  if (revision !== generation || !clipboardPending) return
+  const searchActive = document.activeElement === search.value && document.hasFocus()
+  const shouldAutoOpen = allowAutoOpen && searchActive
+  const shouldOpen = queuedEnter && searchActive
+  cancelClipboard()
   if (result.ok && result.data.length <= 1_048_576) suggested.value = result.data
-  const shouldOpen = queuedEnter && document.activeElement === search.value && document.hasFocus()
-  queuedEnter = false
+  if (shouldAutoOpen && imageMatch.value && address && address !== lastAutoOpened) {
+    lastAutoOpened = address
+    open(toTile(imageMatch.value, 'input', suggested.value))
+    return
+  }
   if (shouldOpen) openSelection()
 }
-function edited() {
-  generation++
+function cancelClipboard() {
   clipboardPending = false
+  skipAutoOpen()
+}
+function skipAutoOpen() {
+  allowAutoOpen = false
   queuedEnter = false
+}
+function edited() {
+  cancelClipboard()
   suggested.value = ''; selected.value = ''; menu.value = undefined
 }
 function hide() { edited(); void desktop.hide() }
 async function run(operation: () => Promise<unknown>) {
   if (busy.value) return
-  queuedEnter = false
+  cancelClipboard()
   busy.value = true; menu.value = undefined; error.value = ''
   try { await operation() } catch (failure) { error.value = reason(failure) }
   finally { busy.value = false }
@@ -184,6 +204,7 @@ function pin(tile: PluginTile) {
   })
 }
 function context(tile: Tile, event: MouseEvent) {
+  skipAutoOpen()
   if ('app' in tile || !tile.entry) return
   selected.value = tile.key
   const current = { tile, x: event.clientX, y: event.clientY }
@@ -220,10 +241,12 @@ function keydown(event: KeyboardEvent) {
     else openSelection()
     return
   }
-  if (!tiles.value.length || !['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  if (!['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
+  if (!selected.value && ['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target === search.value) return
+  skipAutoOpen()
+  if (!tiles.value.length || busy.value) return
   const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>('.launch-tile'))
   const current = buttons.findIndex(button => button.dataset.tile === selection.value)
-  if (!selected.value && ['ArrowLeft', 'ArrowRight'].includes(event.key) && event.target === search.value) return
   event.preventDefault()
   let target = buttons[0]
   if (current >= 0) {
@@ -243,6 +266,7 @@ function keydown(event: KeyboardEvent) {
 onMounted(() => {
   stops.push(
     desktop.onLauncherShown(() => void shown()),
+    desktop.onWindowActivity(active => { if (!active) cancelClipboard() }),
     desktop.onChanged(() => void refresh()),
   )
   void shown(true)
@@ -252,7 +276,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
 
 <template>
   <div class="launch-stage" @click.self="hide">
-    <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown">
+    <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @pointerdown.capture="($event.target as Element).closest('button') && skipAutoOpen()">
       <header class="launch-search" @click="menu = undefined">
         <img class="wt-symbol" src="/worktool.png" alt="" />
         <div class="launch-search-field">
@@ -261,7 +285,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
             <span>{{ clipboardPreview }}</span>
           </div>
           <Search :size="19" aria-hidden="true" />
-          <input ref="search" v-model="query" aria-label="搜索功能或本机应用" :placeholder="clipboardPreview ? '筛选功能或本机应用' : '搜索功能、本机应用或粘贴内容'" autocomplete="off" spellcheck="false" @input="edited" @compositionstart="edited" @blur="queuedEnter = false" />
+          <input ref="search" v-model="query" aria-label="搜索功能或本机应用" :placeholder="clipboardPreview ? '筛选功能或本机应用' : '搜索功能、本机应用或粘贴内容'" autocomplete="off" spellcheck="false" @input="edited" @compositionstart="edited" @blur="skipAutoOpen" />
           <button v-if="query || clipboardMatch" class="icon-button" title="清除内容" aria-label="清除内容" @click="query = ''; edited(); search?.focus()"><X :size="16" /></button>
         </div>
         <div class="launch-actions">
