@@ -14,6 +14,8 @@ const emit = defineEmits<{ edit: [] }>()
 const text = ref(''), error = ref('')
 defineExpose({ openSearch })
 const tree = ref<unknown>(null), valid = ref(false), copied = ref(false), treeKey = ref(0)
+const compactView = ref(false)
+const showTree = computed(() => valid.value && !compactView.value)
 const source = ref<HTMLTextAreaElement>(), gutter = ref<HTMLElement>()
 const workbench = ref<HTMLElement>(), treePane = ref<HTMLElement>(), mirror = ref<HTMLElement>()
 const treeEditor = ref<InstanceType<typeof JsonTree>>()
@@ -27,7 +29,7 @@ const searchShortcut = /Mac/.test(navigator.platform) ? 'Cmd + F' : 'Ctrl + F'
 let editorFocus: HTMLElement | null = null
 const results = computed(() => {
   const activeQuery = searchOpen.value ? query.value : ''
-  const targets = !activeQuery ? [] : valid.value
+  const targets = !activeQuery ? [] : showTree.value
     ? treeEditor.value?.searchTargets ?? []
     : [{ id: sourceId, text: sourceText.value }]
   return searchJson(activeQuery, { caseSensitive: caseSensitive.value, wholeWord: wholeWord.value, regex: regex.value }, targets, selectionOnly.value ? selection.value : undefined)
@@ -42,13 +44,14 @@ const searchStatus = computed(() => {
 const preview = ref<{ url: string; x: number; y: number } | null>(null)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let pasteRevision = 0
-const lineCount = computed(() => text.value.split('\n').length)
+const lineCount = computed(() => sourceText.value.split('\n').length)
 function validate(): boolean {
   try { tree.value = jsonTreeValue(text.value); error.value = ''; valid.value = true; return true }
   catch (reason) { valid.value = false; tree.value = null; error.value = text.value.trim() ? `JSON 格式错误：${(reason as Error).message}` : ''; return false }
 }
 function load(value: string): void {
   pasteRevision++; text.value = value; copied.value = false; preview.value = null; treeKey.value++
+  compactView.value = false
   resetSearchScope()
   if (validate()) text.value = formatJson(value)
 }
@@ -57,7 +60,11 @@ function edited(): void { pasteRevision++; copied.value = false; emit('edit'); v
 function format(compact = false): void {
   preview.value = null
   if (!validate()) return
-  text.value = formatJson(text.value, compact); copied.value = false
+  const formatted = formatJson(text.value, compact)
+  if (compactView.value && compact && formatted !== text.value) resetSearchScope()
+  text.value = formatted
+  compactView.value = compact
+  copied.value = false
 }
 async function paste(): Promise<void> {
   emit('edit')
@@ -145,7 +152,7 @@ async function revealMatch(): Promise<void> {
   syncScroll()
   if (!match || match !== results.value.matches[currentMatch.value]) return
   const marker = workbench.value?.querySelector<HTMLElement>('[data-search-match="' + match.index + '"]')
-  if (valid.value) {
+  if (showTree.value) {
     marker?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   } else if (marker && source.value) {
     const bounds = source.value.getBoundingClientRect()
@@ -167,7 +174,7 @@ function moveMatch(direction: number): void {
   void revealMatch()
 }
 
-watch(valid, resetSearchScope)
+watch(showTree, resetSearchScope)
 watch(results, () => {
   currentMatch.value = 0
   void revealMatch()
@@ -289,12 +296,12 @@ onUnmounted(() => {
       </div>
     </div>
     <div class="workbench-body">
-      <section v-if="valid" ref="treePane" class="workbench-tree" aria-label="可折叠 JSON 编辑器" tabindex="-1">
+      <section v-if="showTree" ref="treePane" class="workbench-tree" aria-label="可折叠 JSON 编辑器" tabindex="-1">
         <header class="pane-heading"><span>JSON 编辑器</span><small>点击行号折叠，直接修改值；字段末尾回车新增字段</small></header>
         <JsonTree ref="treeEditor" :key="treeKey" :value="tree" editable :search-matches="searchOpen ? results.byTarget : undefined" :current-match="currentMatch" @edit="editValue" @add="addField" @rename="renameField" @preview="showPreview" @leave="preview = null" />
       </section>
-      <section v-else class="invalid-source" aria-label="JSON 源文本编辑">
-        <header class="pane-heading"><span>编辑 JSON</span><small>修正格式后自动恢复折叠编辑</small></header>
+      <section v-else class="source-pane" aria-label="JSON 源文本编辑">
+        <header class="pane-heading"><span>编辑 JSON</span><small>{{ compactView ? '点击格式化恢复折叠编辑' : '修正格式后自动恢复折叠编辑' }}</small></header>
         <div class="source-editor">
           <div ref="gutter" class="workbench-line-numbers" aria-hidden="true"><span v-for="line in lineCount" :key="line">{{ line }}</span></div>
           <div class="source-field">
@@ -305,7 +312,7 @@ onUnmounted(() => {
       </section>
     </div>
     <p v-if="error" class="workbench-error" role="alert"><AlertCircle :size="14" />{{ error }}</p>
-    <footer class="workbench-footer"><span>{{ valid ? '点击行号折叠，直接修改字段值' : 'JSON 格式不正确，请按提示修正' }}</span><span>{{ valid ? '有效 JSON' : text.trim() ? '待修正' : '粘贴 JSON 开始' }} · {{ text.length.toLocaleString() }} 字符 · {{ lineCount.toLocaleString() }} 行</span></footer>
+    <footer class="workbench-footer"><span>{{ showTree ? '点击行号折叠，直接修改字段值' : valid ? '可直接编辑源文本' : 'JSON 格式不正确，请按提示修正' }}</span><span>{{ valid ? '有效 JSON' : text.trim() ? '待修正' : '粘贴 JSON 开始' }} · {{ text.length.toLocaleString() }} 字符 · {{ lineCount.toLocaleString() }} 行</span></footer>
     <JsonImagePreview v-if="preview" :key="preview.url" :url="preview.url" :x="preview.x" :y="preview.y" />
   </section>
 </template>
@@ -313,7 +320,7 @@ onUnmounted(() => {
 <style scoped>
 .json-workbench { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid #d9dfea; border-radius: 9px; background: #fff; color: #353c4c; }
 .workbench-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 4px; padding: 8px 12px; border-bottom: 1px solid #e8ebf1; }.workbench-tool { display: inline-flex; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid transparent; border-radius: 5px; font-size: 12px; color: #66718a; }.workbench-tool:hover:not(:disabled) { color: #4055ab; background: #f0f3fc; }.primary-tool { background: #edf2ff; border-color: #dce4fa; color: #4562ae; }.workbench-tool kbd { font-size: 10px; color: #8c99b5; margin-left: 4px; }.workbench-toolbar-end { display: flex; gap: 4px; margin-left: auto; }
-.workbench-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }.workbench-tree, .invalid-source { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }.workbench-tree { overflow: auto; padding-bottom: 28px; }.pane-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 31px; padding: 0 12px; border-bottom: 1px solid #edf0f5; background: #fbfcfe; color: #59677e; font-size: 11px; }.pane-heading small { color: #99a4b4; font-size: 10px; }.source-editor { display: flex; flex: 1; min-height: 0; min-width: 0; }.workbench-line-numbers { flex-shrink: 0; width: 48px; padding: 12px 10px 12px 0; overflow: hidden; color: #a0a8b6; background: #fafbfc; border-right: 1px solid #edf0f5; text-align: right; font: 13px/24px Consolas, 'SFMono-Regular', monospace; user-select: none; }.workbench-line-numbers span { display: block; height: 24px; }.workbench-input { flex: 1; min-width: 0; min-height: 0; resize: none; padding: 12px 16px; border: 0; border-radius: 0; outline: 0; box-shadow: none; background: #fff; color: #354359; font: 13px/24px Consolas, 'SFMono-Regular', monospace; tab-size: 2; white-space: pre; }.workbench-input:focus { box-shadow: none; }.workbench-input::placeholder { color: #a2acbc; }
+.workbench-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }.workbench-tree, .source-pane { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }.workbench-tree { overflow: auto; padding-bottom: 28px; }.pane-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 31px; padding: 0 12px; border-bottom: 1px solid #edf0f5; background: #fbfcfe; color: #59677e; font-size: 11px; }.pane-heading small { color: #99a4b4; font-size: 10px; }.source-editor { display: flex; flex: 1; min-height: 0; min-width: 0; }.workbench-line-numbers { flex-shrink: 0; width: 48px; padding: 12px 10px 12px 0; overflow: hidden; color: #a0a8b6; background: #fafbfc; border-right: 1px solid #edf0f5; text-align: right; font: 13px/24px Consolas, 'SFMono-Regular', monospace; user-select: none; }.workbench-line-numbers span { display: block; height: 24px; }.workbench-input { flex: 1; min-width: 0; min-height: 0; resize: none; padding: 12px 16px; border: 0; border-radius: 0; outline: 0; box-shadow: none; background: #fff; color: #354359; font: 13px/24px Consolas, 'SFMono-Regular', monospace; tab-size: 2; white-space: pre; }.workbench-input:focus { box-shadow: none; }.workbench-input::placeholder { color: #a2acbc; }
 .workbench-error { display: flex; align-items: flex-start; gap: 7px; flex-shrink: 0; max-height: 100px; overflow: auto; padding: 9px 14px; color: #af5d54; background: #fff5f3; border-top: 1px solid #f0ded9; font-size: 12px; line-height: 1.7; }.workbench-error > svg { margin-top: 3px; }.workbench-footer { display: flex; justify-content: space-between; gap: 10px; padding: 7px 14px; border-top: 1px solid #e9edf3; font-size: 11px; color: #9aa3b3; background: #fcfdff; flex-shrink: 0; }
 .search-dock {
   display: flex;
@@ -357,8 +364,8 @@ onUnmounted(() => {
 .search-actions { display: flex; gap: 2px; }
 .search-panel .icon-button { width: 25px; height: 24px; padding: 2px; }
 .search-panel .whole-word { text-decoration: underline; text-underline-offset: 3px; }
-.invalid-source { display: flex; flex-direction: column; }
-.invalid-source .pane-heading { flex-shrink: 0; }
+.source-pane { display: flex; flex-direction: column; }
+.source-pane .pane-heading { flex-shrink: 0; }
 .source-field { display: flex; position: relative; flex: 1; min-width: 0; }
 .source-mirror {
   position: absolute;
