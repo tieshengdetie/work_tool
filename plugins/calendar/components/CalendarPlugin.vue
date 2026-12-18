@@ -15,6 +15,7 @@ defineProps<{ detached?: boolean }>()
 const emit = defineEmits<{ back: [] }>()
 const today = ref(todayKey()), selected = ref(today.value)
 const year = ref(dateParts(today.value)[0]), month = ref(dateParts(today.value)[1])
+const yearChosen = ref(false)
 const holiday = ref<HolidayName | ''>(''), scope = ref<'month' | 'year'>('month')
 const error = ref(''), grid = ref<HTMLElement>()
 const years = Array.from({ length: maxYear - minYear + 1 }, (_, i) => minYear + i)
@@ -28,7 +29,13 @@ const official = computed(() => holidayYears[year.value])
 const periods = computed(() => scope.value === 'month' ? monthHolidays(year.value, month.value, holiday.value)
   : (official.value?.periods ?? []).filter(period => !holiday.value || period.names.includes(holiday.value)))
 const upcoming = computed(() => nextHoliday(today.value))
-const holidayAvailable = (name: HolidayName): boolean => Boolean(official.value?.periods.some(period => period.names.includes(name)))
+const holidayOptions = computed(() => holidayNames.map(name => {
+  const inYear = official.value?.periods.find(period => period.names.includes(name))
+  const auto = !yearChosen.value && year.value === dateParts(today.value)[0]
+  const period = auto ? nextHoliday(today.value, name)?.period ?? inYear : inYear
+  const targetYear = period && dateParts(period.start)[0]
+  return { name, period, label: targetYear && targetYear !== year.value ? `${name} ${targetYear}` : name }
+}))
 
 function showDate(key: string, keepHoliday = false): void {
   const [y, m] = dateParts(key)
@@ -42,15 +49,17 @@ function changeMonth(delta: number): void {
   showDate(dateKey(y, m, Math.min(day.value.day, monthLength(y, m))))
 }
 function chooseYear(): void {
-  if (holiday.value && holidayAvailable(holiday.value)) { chooseHoliday(); return }
+  yearChosen.value = true
+  if (holidayOptions.value.some(option => option.name === holiday.value && option.period)) { chooseHoliday(); return }
   showDate(dateKey(year.value, month.value, Math.min(day.value.day, monthLength(year.value, month.value))))
 }
 function chooseMonth(): void { showDate(dateKey(year.value, month.value, Math.min(day.value.day, monthLength(year.value, month.value)))) }
 function chooseHoliday(): void {
-  const period = official.value?.periods.find(period => holiday.value && period.names.includes(holiday.value))
+  const period = holidayOptions.value.find(option => option.name === holiday.value)?.period
   if (period) showDate(period.start, true)
 }
 function choosePeriod(period: HolidayPeriod): void {
+  yearChosen.value = true
   holiday.value = period.names[0]
   showDate(period.start, true)
 }
@@ -102,14 +111,19 @@ useActiveInterval(() => {
     <div class="calendar-layout">
       <section class="calendar-card" aria-label="月历">
         <div class="calendar-controls">
-          <label class="calendar-select holiday-select"><span class="calendar-sr">假期筛选</span><select v-model="holiday" aria-label="假期筛选" :disabled="!official" @change="chooseHoliday"><option value="">假期</option><option v-for="name in holidayNames" :key="name" :value="name" :disabled="!holidayAvailable(name)">{{ name }}</option></select><ChevronDown :size="14" /></label>
+          <label class="calendar-select holiday-select"><span class="calendar-sr">假期筛选</span>
+            <select v-model="holiday" aria-label="假期筛选" :disabled="!official" @change="chooseHoliday">
+              <option value="">假期</option>
+              <option v-for="{ name, period, label } in holidayOptions" :key="name" :value="name" :disabled="!period">{{ label }}</option>
+            </select><ChevronDown :size="14" />
+          </label>
           <div class="calendar-month-controls">
             <label class="calendar-select"><span class="calendar-sr">年份</span><select v-model.number="year" aria-label="年份" @change="chooseYear"><option v-for="y in years" :key="y" :value="y">{{ y }}年</option></select><ChevronDown :size="14" /></label>
             <button class="month-arrow" aria-label="上个月" :disabled="year === minYear && month === 1" @click="changeMonth(-1)"><ChevronLeft :size="18" /></button>
             <label class="calendar-select month-select"><span class="calendar-sr">月份</span><select v-model.number="month" aria-label="月份" @change="chooseMonth"><option v-for="m in 12" :key="m" :value="m">{{ m }}月</option></select><ChevronDown :size="14" /></label>
             <button class="month-arrow" aria-label="下个月" :disabled="year === maxYear && month === 12" @click="changeMonth(1)"><ChevronRight :size="18" /></button>
           </div>
-          <button class="today-button" @click="showDate(today)">今天</button>
+          <button class="today-button" @click="yearChosen = false; showDate(today)">今天</button>
         </div>
         <div class="company-rest-controls"><label><input type="checkbox" role="switch" aria-label="显示大小周休息标识" :checked="showCompanyRest" :disabled="!ready || scheduleBusy" @change="changeCompanyRest" /><span>显示大小周休息</span></label><small>周六单号双休、双号单休 · 官方调休优先</small></div>
         <div ref="grid" class="calendar-grid" role="grid" :aria-label="`${year}年${month}月日历`">
@@ -128,7 +142,11 @@ useActiveInterval(() => {
       </section>
       <div class="calendar-sidebar">
         <div class="calendar-details" aria-live="polite">
-          <div class="day-detail-heading"><span>{{ day.year }}年{{ day.month }}月{{ day.day }}日 · 星期{{ weekdays[day.weekday] }}</span><span v-if="day.holiday" class="day-status" :class="day.holiday.kind">{{ periodName(day.holiday.period) }} · {{ day.holiday.kind === 'rest' ? '放假' : '调休上班' }}</span><span v-else-if="day.festivals.length || day.term" class="day-festival">{{ [...day.festivals, day.term].filter(Boolean).join(' · ') }}</span></div>
+          <div class="day-detail-heading">
+            <span>{{ day.year }}年{{ day.month }}月{{ day.day }}日 · 星期{{ weekdays[day.weekday] }}</span>
+            <span v-if="day.festivals.length || day.term" class="day-festival">{{ [...day.festivals, day.term].filter(Boolean).join(' · ') }}</span>
+            <span v-if="day.holiday" class="day-status" :class="day.holiday.kind">{{ periodName(day.holiday.period) }}{{ day.holiday.kind === 'rest' ? '假期' : '调休上班' }}</span>
+          </div>
           <p v-if="companyBadge(selected)" class="company-day-note">公司大小周休息 · {{ day.weekday === 5 ? '周六日期为单号，本周双休' : '周日休息' }}</p><div class="day-almanac"><div class="lunar-date"><strong>{{ day.lunarFull }}</strong><small>{{ day.ganzhi }}</small></div><div class="almanac-lines" aria-label="黄历民俗参考"><p :title="folk.yi"><b class="yi">宜</b><span>{{ folk.yi }}</span></p><p :title="folk.ji"><b class="ji">忌</b><span>{{ folk.ji }}</span></p><small>黄历民俗参考</small></div></div>
           <button v-if="upcoming" class="holiday-countdown" @click="choosePeriod(upcoming.period)"><Clock3 :size="14" /><span v-if="upcoming.ongoing">{{ periodName(upcoming.period) }}假期中 · 至 {{ shortDate(upcoming.period.end) }}</span><span v-else>距离 {{ dateParts(upcoming.period.start)[0] }}年{{ periodName(upcoming.period) }}假期还有 <b>{{ upcoming.days }}</b> 天</span><ChevronRight :size="15" /></button>
           <p v-else class="countdown-empty"><Clock3 :size="14" />暂无已收录的后续假期安排</p>

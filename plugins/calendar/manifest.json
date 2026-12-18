@@ -1,7 +1,7 @@
 {
   "id": "calendar",
   "name": "日历",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimumSdk": "1.0.0",
   "description": "查看节假日、农历和日程",
   "category": "生活工具",

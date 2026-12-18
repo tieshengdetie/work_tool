@@ -10,9 +10,12 @@ import { desktop, unwrap } from '../../sdk/desktop'
 import JudgeMarkSymbol from './JudgeMarkSymbol.vue'
 import SingleQuestionRenderer from './SingleQuestionRenderer.vue'
 
-const props = defineProps<{ page: AnswerPage; pageIndex: number; pageCount: number; pageNumbers: number[]; boxes: QuestionBox[]; answerBoxes: AnswerBox[]; renderInput?: RejudgeRenderInput | null }>()
+const props = defineProps<{ pages?: AnswerPage[]; pageIndex: number; boxes: QuestionBox[]; answerBoxes: AnswerBox[]; renderInput?: RejudgeRenderInput | null }>()
 const emit = defineEmits<{ copy: [id: string]; queryQuestion: [id: string]; changePage: [index: number]; goToPage: [page: number] }>()
-const kind = ref<AnswerImageKind | 'single-question'>(defaultImageKind(props.page))
+const emptyPage = { index: 1, url: '', correctUrl: '', ocrUrl: '', mergedUrl: '', width: 0, height: 0 }
+const page = computed(() => props.pages?.[props.pageIndex] ?? emptyPage)
+const pageCount = computed(() => props.pages?.length ?? 0)
+const kind = ref<AnswerImageKind | 'single-question'>(defaultImageKind(page.value))
 const singleMode = computed(() => kind.value === 'single-question')
 const singleVisited = ref(false)
 const showSingleInput = ref(true)
@@ -37,10 +40,10 @@ const renderNotice = ref('')
 const judgeBlanks = computed(() => judgeResult.value?.students[studentIndex.value]?.blanks ?? [])
 const rejudgeMode = computed(() => kind.value === 'rejudge')
 const boxMode = computed(() => kind.value === 'questions')
-const activeJudgements = computed(() => judgeBlanks.value.filter(blank => blank.page === props.page.index || (blank.page === null && props.pageCount === 1)))
+const activeJudgements = computed(() => judgeBlanks.value.filter(blank => blank.page === page.value.index || (blank.page === null && pageCount.value === 1)))
 const detailBlanks = computed(() => judgeBlanks.value.filter(blank => !onlyErrors.value || blank.status !== 'true'))
 const counts = computed(() => ({ correct: judgeBlanks.value.filter(b => b.status === 'true').length, wrong: judgeBlanks.value.filter(b => b.status === 'false').length, partial: judgeBlanks.value.filter(b => b.status === 'partial').length }))
-const unmapped = computed(() => judgeBlanks.value.filter(blank => !blank.rects.length || (blank.page === null ? props.pageCount !== 1 : !props.pageNumbers.includes(blank.page))).length)
+const unmapped = computed(() => judgeBlanks.value.filter(blank => !blank.rects.length || (blank.page === null ? pageCount.value !== 1 : !props.pages?.some(page => page.index === blank.page))).length)
 function selectMode(nextKind: AnswerImageKind | 'single-question'): void {
   if (nextKind === 'rejudge') showRejudgeInput.value = kind.value === 'rejudge' ? !showRejudgeInput.value : true
   if (nextKind === 'single-question') { singleVisited.value = true; showSingleInput.value = singleMode.value ? !showSingleInput.value : true }
@@ -51,7 +54,7 @@ function renderResponse(): void {
   try {
     const result = normalizeJudge(JSON.parse(responseText.value))
     judgeResult.value = result; studentIndex.value = 0; selectedBlank.value = ''; expandedDetail.value = ''; showJudgements.value = true; onlyErrors.value = false; showDetails.value = false
-    renderNotice.value = !props.page.url ? '批改结果已解析，请手动载入学生作答原图，或查询图片后渲染。'
+    renderNotice.value = !page.value.url ? '批改结果已解析，请手动载入学生作答原图，或查询图片后渲染。'
       : result.limited ? '接口返回 isLimit=1，当前批改结果可能不完整。' : '已将重批结果渲染到当前学生原图。'
   } catch (reason) { renderError.value = (reason as Error).message }
 }
@@ -74,7 +77,7 @@ function focusBlank(blank: JudgeBlank): void {
   selectedBlank.value = blank.id
   expandedDetail.value = blank.id
   kind.value = 'rejudge'; showJudgements.value = true
-  if (blank.page !== null && blank.page !== props.page.index) emit('goToPage', blank.page)
+  if (blank.page !== null && blank.page !== page.value.index) emit('goToPage', blank.page)
   void nextTick(scrollToSelected)
 }
 function scrollToSelected(): void {
@@ -101,14 +104,14 @@ const modes: { id: AnswerImageKind; name: string }[] = [
   { id: 'questions', name: '题目框图' },
   { id: 'rejudge', name: '重批渲染' },
 ]
-const source = computed(() => singleMode.value ? '' : imageFor(props.page, kind.value as AnswerImageKind))
-const activeBoxes = computed(() => props.boxes.filter(box => box.page === props.page.index))
-const activeAnswerBoxes = computed(() => props.answerBoxes.filter(box => box.page === props.page.index))
+const source = computed(() => kind.value === 'single-question' ? '' : imageFor(page.value, kind.value))
+const activeBoxes = computed(() => props.boxes.filter(box => box.page === page.value.index))
+const activeAnswerBoxes = computed(() => props.answerBoxes.filter(box => box.page === page.value.index))
 function overlapsQuestion(box: AnswerBox): boolean {
   return activeBoxes.value.some(question => question.x === box.x && question.y === box.y
     && question.width === box.width && question.height === box.height)
 }
-const dimensions = computed(() => ({ width: props.page.width || natural.value.width, height: props.page.height || natural.value.height }))
+const dimensions = computed(() => ({ width: page.value.width || natural.value.width, height: page.value.height || natural.value.height }))
 const imageWidth = computed(() => Math.max(100, stageWidth.value - 64) * zoom.value)
 const annotatedBlank = computed(() => activeJudgements.value.find(blank => blank.id === expandedDetail.value && blank.rects.length))
 const annotationStyle = computed(() => {
@@ -124,10 +127,13 @@ const annotationStyle = computed(() => {
       : { bottom: `calc(${(dimensions.value.height - rect.y) / dimensions.value.height * 100}% + 12px)` }),
   }
 })
-watch(() => props.page, () => {
+// 只在载入新的一组图片时选择默认类型，翻页缺图时保留当前标签。
+watch(() => props.pages, pages => {
+  if (pages?.length && !singleMode.value && !rejudgeMode.value) kind.value = defaultImageKind(page.value)
+})
+watch(page, () => {
   zoom.value = 0.5
-  if (!singleMode.value && !rejudgeMode.value && !imageFor(props.page, kind.value as AnswerImageKind)) kind.value = defaultImageKind(props.page)
-  if (props.page.url && judgeResult.value) renderNotice.value = judgeResult.value.limited ? '接口返回 isLimit=1，当前批改结果可能不完整。' : '已将重批结果渲染到当前学生原图。'
+  if (page.value.url && judgeResult.value) renderNotice.value = judgeResult.value.limited ? '接口返回 isLimit=1，当前批改结果可能不完整。' : '已将重批结果渲染到当前学生原图。'
   if (stage.value) stage.value.scrollTo(0, 0)
 })
 watch(source, () => { loaded.value = false; failed.value = false; natural.value = { width: 0, height: 0 }; if (stage.value) stage.value.scrollTo(0, 0) })
@@ -140,7 +146,7 @@ function imageLoaded(event: Event): void {
 function changeZoom(amount: number): void { zoom.value = Math.max(0.25, Math.min(4, Math.round((zoom.value + amount) * 100) / 100)) }
 function changePage(direction: -1 | 1): void {
   const index = props.pageIndex + direction
-  if (index >= 0 && index < props.pageCount) emit('changePage', index)
+  if (index >= 0 && index < pageCount.value) emit('changePage', index)
 }
 function queryQuestion(id: string): void {
   fullscreen.value = false

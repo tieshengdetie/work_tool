@@ -23,7 +23,6 @@ const resultParams = ref({ scan: '', homework: '' })
 const pageIndex = ref(0)
 const viewerRevision = ref(0)
 const manualOpen = ref(false), manualText = ref(''), manualError = ref('')
-const emptyPage = { index: 1, url: '', correctUrl: '', ocrUrl: '', mergedUrl: '', width: 0, height: 0 }
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -31,7 +30,6 @@ const parseNotice = ref('')
 const configured = ref(false), credentialsLoading = ref(true), saving = ref(false)
 const apiSettings = ref<InstanceType<typeof StudentApiSettings> | null>(null)
 let queryRevision = 0
-const currentPage = computed(() => result.value?.pages[pageIndex.value])
 const queryBlock = computed(() => {
   if (!/^\d{1,20}$/.test(scanReqId.value)) return 'scan_req_id 必须是 1～20 位数字。'
   if (!/^\d{1,20}$/.test(homeworkId.value)) return 'homework_id 必须是 1～20 位数字。'
@@ -156,7 +154,7 @@ onUnmounted(() => { queryRevision += 1 })
         <button type="button" class="button secondary" :disabled="!manualText.trim()" @click="loadManualImages">载入图片</button>
       </section>
       <nav v-if="result?.pages.length" class="page-tabs" aria-label="作答图片页码"><button v-for="(_, index) in result.pages" :key="index" :aria-current="pageIndex === index ? 'page' : undefined" :class="{ active: pageIndex === index }" @click="pageIndex = index"><ImageIcon :size="15" />{{ index === 0 ? '第一面' : index === 1 ? '第二面' : `第 ${index + 1} 面` }}</button></nav>
-      <AnswerImageViewer :key="viewerRevision" :render-input="renderInput" :page="currentPage ?? emptyPage" :page-index="pageIndex" :page-count="result?.pages.length ?? 0" :boxes="result?.boxes ?? []" :answer-boxes="result?.answerBoxes ?? []" :page-numbers="result?.pages.map(page => page.index) ?? []" @change-page="pageIndex = $event" @go-to-page="number => { const index = result?.pages.findIndex(page => page.index === number) ?? -1; if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
+      <AnswerImageViewer :key="viewerRevision" :render-input="renderInput" :pages="result?.pages" :page-index="pageIndex" :boxes="result?.boxes ?? []" :answer-boxes="result?.answerBoxes ?? []" @change-page="pageIndex = $event" @go-to-page="number => { const index = result?.pages.findIndex(page => page.index === number) ?? -1; if (index >= 0) pageIndex = index }" @copy="copyId" @query-question="id => emit('queryQuestion', id, resultParams.scan)" />
     </section>
   </div>
 </template>

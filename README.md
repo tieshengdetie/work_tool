@@ -124,7 +124,7 @@ JSON 工具和题目查询的 JSON 编辑器共用图片网址悬浮预览：根
 <details>
 <summary>学生作答图、题框和答题框</summary>
 
-查询后可以切换第一面、第二面，默认以 50% 显示有批改结果的 `merged_image_url`，也可查看 OCR 图片（`draw_ocr_image`）和题目框图；无批改结果图时优先显示题目框图。题目框使用每页 `correct_url` 作为底图，以 `question_answer_infos.card_index` 匹配 `student_urls.index`，使用 `question_location.question_location` 中的矩形和 `image_size` 做比例定位；跨页题目的每页坐标分别绘制。点击题框右上角的题目编号会切换到题目数据查询 Tab，携带该题目编号与生成这批图片时的扫描编号，自动查询处理数据和判题结果；旁边的复制图标仍可复制编号。图片支持缩放、双击放大和全屏查看，切换正反面时恢复默认 50%。
+查询后可以切换第一面、第二面，默认以 50% 显示有批改结果的 `merged_image_url`，也可查看 OCR 图片（`draw_ocr_image`）和题目框图；首次载入时若没有批改结果图，优先显示题目框图。切换正反面会保留当前图片类型，目标页缺图时会显示提示。题目框使用每页 `correct_url` 作为底图，以 `question_answer_infos.card_index` 匹配 `student_urls.index`，使用 `question_location.question_location` 中的矩形和 `image_size` 做比例定位；跨页题目的每页坐标分别绘制。点击题框右上角的题目编号会切换到题目数据查询 Tab，携带该题目编号与生成这批图片时的扫描编号，自动查询处理数据和判题结果；旁边的复制图标仍可复制编号。图片支持缩放、双击放大和全屏查看，切换正反面时恢复默认 50%。
 
 图片和题目页码兼容 `0、1` 与 `1、2` 两种格式。根据整份响应中的 `student_urls.index` 和 `card_index` 判断起始值后，统一对应界面上的第一面、第二面，`0` 不再当成缺省值。答题框的 `page_num` 单独判断是否从 `0` 开始，兼容 `card_index` 从 `0` 开始但 `page_num` 从 `1` 开始的响应；缺少 `page_num` 时沿用转换后的题目页码。
 

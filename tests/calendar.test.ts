@@ -67,6 +67,16 @@ describe('日历与官方放假调休', () => {
     expect(almanac('2026-11-06').yi).not.toBe('')
     expect(todayKey(new Date(2026, 10, 6, 23, 59))).toBe('2026-11-06')
   })
+  it('按名称查最近的春节，假期内保留本次，假期结束后跨年查找', () => {
+    expect(nextHoliday('2026-02-23', '春节')?.period.start).toBe('2026-02-15')
+    expect(nextHoliday('2026-02-24', '春节')?.period.start).toBe('2027-02-05')
+    expect(nextHoliday('2026-12-16', '春节')?.period).toMatchObject({
+      start: '2027-02-05', end: '2027-02-13', workdays: ['2027-01-31', '2027-02-14'],
+    })
+    expect(nextHoliday('2027-02-14', '春节')).toBeNull()
+    expect(calendarDay('2027-02-05').label).toBe('除夕')
+    expect(calendarDay('2027-02-06').label).toBe('春节')
+  })
   it('从今天计算假期倒计时，包括假期中、年末跨年及未收录后续安排', () => {
     expect(nextHoliday('2026-12-31')).toMatchObject({ days: 1, ongoing: false, period: { start: '2027-01-01' } })
     expect(nextHoliday('2026-10-07')).toMatchObject({ days: 0, ongoing: true, period: { start: '2026-10-01' } })

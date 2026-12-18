@@ -44,8 +44,9 @@ export function monthHolidays(year: number, month: number, name: HolidayName | '
     period.start <= end && period.end >= start || period.workdays.some(date => date >= start && date <= end)
   ))
 }
-export function nextHoliday(today: string): { period: HolidayPeriod; days: number; ongoing: boolean } | null {
-  const period = Object.values(holidayYears).flatMap(value => value.periods).sort((a, b) => a.start.localeCompare(b.start)).find(item => item.end >= today)
+export function nextHoliday(today: string, name?: HolidayName): { period: HolidayPeriod; days: number; ongoing: boolean } | null {
+  const period = Object.values(holidayYears).flatMap(value => value.periods).sort((a, b) => a.start.localeCompare(b.start))
+    .find(item => item.end >= today && (!name || item.names.includes(name)))
   return period ? { period, days: Math.max(0, daysBetween(today, period.start)), ongoing: today >= period.start } : null
 }
 export interface CalendarDay {
