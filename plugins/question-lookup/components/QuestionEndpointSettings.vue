@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { submitInSandbox } from '../../sdk/submit'
 import { ref, watch } from 'vue'
 import type { DesktopAPI, QuestionEndpoints, QueryEnvironment } from '../../../src/shared/types'
 
@@ -66,20 +67,20 @@ watch(() => props.environment, load, { immediate: true })
 </script>
 
 <template>
-  <section class="endpoint-settings" aria-label="接口地址设置">
+  <section class="settings-card endpoint-settings" :class="{ production: environment === 'production' }" aria-label="接口地址设置">
     <div class="section-title">
       <div><h2>{{ environment === 'production' ? '正式环境' : '测试环境' }}接口地址</h2>
-      <p>填写完整接口 URL，留空使用默认地址。作答图和任务请求会向对应地址发送当前环境的认证信息。</p></div>
+      <p>留空使用默认 URL。作答图和任务请求会向对应地址发送当前环境的认证信息。</p></div>
     </div>
     <p v-if="loading" role="status">正在读取接口地址…</p>
-    <form v-else-if="form" class="endpoint-form" @submit.prevent="save">
+    <form v-else-if="form" class="form-grid endpoint-form" @submit.prevent="save">
       <label v-for="field in fields" :key="field.key" class="field">
-        <span>{{ field.label }} <small v-if="field.method">{{ field.method }}</small></span>
+        <span>{{ field.label }} <small v-if="field.method" class="badge badge-indigo">{{ field.method }}</small></span>
         <input v-model="form[field.key]" type="url" :placeholder="defaults?.[field.key]" :disabled="saving" maxlength="2048" autocomplete="off" spellcheck="false" />
       </label>
       <div class="form-actions">
         <button type="button" class="button secondary" :disabled="saving" @click="restoreDefaults">恢复默认值</button>
-        <button type="submit" class="button primary" :disabled="saving">{{ saving ? '保存中…' : '保存接口地址' }}</button>
+        <button type="submit" @click="submitInSandbox" class="button primary" :disabled="saving">{{ saving ? '保存中…' : '保存接口地址' }}</button>
       </div>
     </form>
     <p v-if="error" class="inline-message error" role="alert">{{ error }} <button v-if="!form" type="button" class="text-button" @click="load">重试</button></p>
@@ -88,11 +89,9 @@ watch(() => props.environment, load, { immediate: true })
 </template>
 
 <style scoped>
-.endpoint-settings { margin-bottom: 16px; }
-.endpoint-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 16px; }
-.endpoint-form input { width: 100%; min-width: 0; }
-.endpoint-form small { margin-left: 5px; font-family: monospace; }
-.endpoint-form .form-actions { grid-column: 1 / -1; }
-.endpoint-settings > p { margin-top: 12px; }
+.endpoint-settings.production { border-color: var(--amber); }
+.endpoint-form input { font: 12px var(--font-mono); }
+.endpoint-form small { padding: 1px 6px; font: 10px var(--font-mono); }
+.endpoint-form .form-actions { grid-column: 1 / -1; margin-top: 2px; justify-content: flex-end; }
 @media (max-width: 920px) { .endpoint-form { grid-template-columns: minmax(0, 1fr); } }
 </style>

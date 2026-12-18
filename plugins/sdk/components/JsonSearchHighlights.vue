@@ -26,17 +26,17 @@ const segments = computed(() => {
 }
 mark {
   color: inherit;
-  background: #ffedab;
+  background: var(--amber-soft);
   border-radius: 2px;
   scroll-margin-inline-start: 84px;
 }
-.current-match { background: #ffc367; }
+.current-match { background: rgba(245, 158, 11, .42); }
 .empty-match { position: relative; }
 .empty-match::before {
   content: '';
   position: absolute;
   inset: 0 auto 0 0;
-  border-left: 2px solid #e6ab1f;
+  border-left: 2px solid var(--amber);
 }
-.empty-match.current-match::before { border-color: #d56a12; }
+.empty-match.current-match::before { border-color: var(--rose); }
 </style>

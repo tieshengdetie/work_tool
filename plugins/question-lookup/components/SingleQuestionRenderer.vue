@@ -42,7 +42,7 @@ onDeactivated(() => observer?.disconnect())
 <template>
   <section class="single-question-pane" aria-label="单题 OCR 与题框渲染">
     <div v-show="showInput" class="crop-input">
-      <header><div><h3>单题 OCR 与题框</h3><p>粘贴单题 JSON，在学生作答裁图上查看 OCR 结果与答题框。</p></div><button class="text-button" @click="paste"><Clipboard :size="14" />粘贴剪贴板</button></header>
+      <header><div><h3>单题 OCR 与题框</h3></div><button class="text-button" @click="paste"><Clipboard :size="14" />粘贴剪贴板</button></header>
       <label class="field"><textarea v-model="text" rows="4" aria-label="单题 OCR JSON" spellcheck="false" placeholder="粘贴包含 picture_url、question_boxes、answer_boxes 和 ocr_list 的 JSON" /></label>
       <div class="crop-actions"><button class="button primary" :disabled="!text.trim()" @click="render"><Play :size="14" />渲染单题</button><button class="button secondary" :disabled="!text && !result" @click="clear">清空单题</button><span v-if="result">题目 {{ result.questionId || '未提供编号' }} · {{ result.pages.length }} 页</span></div>
     </div>
@@ -51,7 +51,7 @@ onDeactivated(() => observer?.disconnect())
     <div v-if="page" class="crop-options"><label><input v-model="showAnswers" type="checkbox" /><i class="swatch answer" />答题框（蓝色实线）{{ page.answers.length }}</label><label><input v-model="showOcr" type="checkbox" /><i class="swatch ocr" />OCR 框（玫红虚线）{{ page.ocr.length }}</label><label><input v-model="showText" type="checkbox" />OCR 文本</label><span>第 {{ page.page }} 页 · {{ pageIndex + 1 }} / {{ result!.pages.length }}</span></div>
     <div class="crop-stage-shell">
       <div ref="stage" class="crop-stage">
-        <div v-if="!page" class="crop-empty"><Scan :size="28" /><p>粘贴 JSON 后点击“渲染单题”</p></div>
+        <div v-if="!page" class="crop-empty"><Scan :size="28" /><p>尚未载入单题 JSON</p></div>
         <div v-else-if="failed" class="crop-empty" role="alert"><AlertCircle :size="28" /><p>单题图片加载失败，请检查 picture_url 地址或网络。</p><button class="text-button" @click="failed = false">重试加载</button></div>
         <template v-else>
           <div v-if="!loaded" class="crop-empty"><LoaderCircle :size="24" class="spin" /><p>正在加载单题图片…</p></div>
@@ -72,16 +72,39 @@ onDeactivated(() => observer?.disconnect())
 
 <style scoped>
 .single-question-pane { --answer-color: #006bd6; --ocr-color: #d60068; display: flex; flex-direction: column; min-height: 0; flex: 1; }
-.crop-input { padding: 16px; border-bottom: 1px solid #dce1e9; background: #f8faff; }
-.crop-input header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }.crop-input h3 { font-size: 14px; color: #3d4f78; }.crop-input p { margin-top: 6px; color: #7c8597; font-size: 12px; line-height: 1.6; }
-.crop-input textarea { font: 12px/1.7 Consolas, 'Microsoft YaHei', monospace; min-height: 90px; max-height: 240px; }
-.crop-actions, .crop-options { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }.crop-actions { margin-top: 10px; }.crop-actions span, .crop-options > span { font-size: 12px; color: #788498; }
-.crop-options { padding: 12px 16px; border-bottom: 1px solid #dce1e9; }.crop-options label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #5e6778; }.swatch { width: 12px; height: 10px; border: 2px solid; }.swatch.answer { border-color: var(--answer-color); }.swatch.ocr { border-color: var(--ocr-color); border-style: dashed; }
-.crop-message { padding: 8px 16px; white-space: pre-wrap; font-size: 12px; line-height: 1.7; }.error { color: #b34a45; }
-.crop-stage-shell { position: relative; min-height: 0; flex: 1; }.crop-stage { height: 70vh; min-height: 440px; max-height: 1000px; overflow: auto; padding: 32px; background: #e9ebef; scrollbar-width: thin; }
-.crop-sheet { position: relative; margin: 0 auto; box-shadow: 0 3px 16px #2027371a; }.crop-sheet.pending { visibility: hidden; }.crop-sheet img { display: block; width: 100%; height: auto; cursor: zoom-in; }
-.crop-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }.crop-box { position: absolute; min-width: 1px; min-height: 1px; }.crop-answer { outline: 3px solid var(--answer-color); outline-offset: 2px; box-shadow: 0 0 0 2px #fff; background: transparent; }.crop-ocr { border: 3px dashed var(--ocr-color); background: transparent; pointer-events: auto; }.crop-ocr-text { position: absolute; bottom: 100%; left: -2px; padding: 1px 4px; background: #b00055; color: #fff; font: 12px/1.5 Consolas, 'Microsoft YaHei', monospace; max-width: 260px; overflow-wrap: anywhere; white-space: pre-wrap; }
-.crop-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 280px; color: #818a9a; font-size: 13px; }.crop-arrow { position: absolute; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 36px; height: 52px; border: 1px solid #c9cfda; border-radius: 6px; background: #ffffffed; color: #4d5970; }.crop-arrow:disabled { opacity: 0.4; }.previous { left: 10px; }.next { right: 10px; }
-footer { padding: 10px 16px; font: 12px/1.5 Consolas, 'Microsoft YaHei', monospace; color: #788498; }
-:global(.is-fullscreen) .crop-input { max-height: 35vh; overflow: auto; flex-shrink: 0; }:global(.is-fullscreen) .crop-stage { height: 100%; min-height: 0; max-height: none; }
+.crop-input { padding: 16px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
+.crop-input header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.crop-input h3 { font-size: 14px; color: var(--text-primary); }
+.crop-input textarea { font: 12px/1.7 var(--font-mono); min-height: 90px; max-height: 240px; }
+.crop-actions, .crop-options { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.crop-actions { margin-top: 10px; }
+.crop-actions span, .crop-options > span { font-size: 12px; color: var(--text-muted); }
+.crop-options { padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.crop-options label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
+.swatch { width: 12px; height: 10px; border: 2px solid; }
+.swatch.answer { border-color: var(--answer-color); }
+.swatch.ocr { border-color: var(--ocr-color); border-style: dashed; }
+.crop-message { padding: 8px 16px; white-space: pre-wrap; font-size: 12px; line-height: 1.7; }
+.error { color: var(--rose); }
+.crop-stage-shell { position: relative; min-height: 0; flex: 1; }
+.crop-stage { height: 70vh; min-height: 360px; max-height: 1000px; overflow: auto; padding: 32px; background: var(--answer-canvas); scrollbar-width: thin; }
+.crop-sheet { position: relative; margin: 0 auto; box-shadow: var(--shadow-md); }
+.crop-sheet.pending { visibility: hidden; }
+.crop-sheet img { display: block; width: 100%; height: auto; cursor: zoom-in; }
+.crop-overlay { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.crop-box { position: absolute; min-width: 1px; min-height: 1px; }
+.crop-answer { outline: 3px solid var(--answer-color); outline-offset: 2px; box-shadow: 0 0 0 2px white; background: transparent; }
+.crop-ocr { border: 3px dashed var(--ocr-color); background: transparent; pointer-events: auto; }
+.crop-ocr-text { position: absolute; bottom: 100%; left: -2px; padding: 1px 4px; background: #b00055; color: white; font: 12px/1.5 var(--font-mono); max-width: 260px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.crop-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 280px; color: var(--text-muted); font-size: 13px; }
+.crop-arrow { position: absolute; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 36px; height: 52px; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg-glass-strong); color: var(--text-secondary); }
+.crop-arrow:disabled { opacity: 0.4; }
+.previous { left: 10px; }
+.next { right: 10px; }
+footer { padding: 10px 16px; font: 12px/1.5 var(--font-mono); color: var(--text-muted); }
+:global(.is-fullscreen .crop-input) { max-height: 35vh; overflow: auto; flex-shrink: 0; }
+:global(.is-fullscreen .crop-stage) { height: 100%; min-height: 0; max-height: none; }
+
+.crop-input header { flex-wrap: wrap; }
+.crop-arrow:hover:not(:disabled) { color: var(--accent-hover); border-color: var(--accent-border); }
 </style>

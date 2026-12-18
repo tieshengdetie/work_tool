@@ -7,14 +7,20 @@ const callbacks = new Map<number, (result: Result<unknown>) => void>()
 const listeners = new Map<string, Set<(payload: unknown) => void>>()
 let sequence = 0
 
+function applyTheme(value: unknown) {
+  document.documentElement.dataset.theme = value === 'dark' ? 'dark' : 'light'
+}
+
 function attach(event: MessageEvent): void {
   if (event.source !== parent || event.data?.type !== 'worktool:connect' || event.data.version !== 1 || !event.ports[0]) return
   window.removeEventListener('message', attach)
+  applyTheme(event.data.theme)
   const port = event.ports[0]
   port.onmessage = ({ data }) => {
     if (typeof data?.id === 'number') {
       callbacks.get(data.id)?.(data.result)
     } else if (typeof data?.event === 'string') {
+      if (data.event === 'app:theme') applyTheme(data.payload)
       listeners.get(data.event)?.forEach(callback => callback(data.payload))
     }
   }

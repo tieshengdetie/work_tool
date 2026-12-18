@@ -1,5 +1,6 @@
 import { createApp } from 'vue'
 import './style.css'
+import './theme'
 
 async function start(): Promise<void> {
   const view = new URLSearchParams(location.search).get('view') ?? 'panel'

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { AppWindow, Blocks, Clipboard, Search, Settings2, X } from '@lucide/vue'
+import { AppWindow, Blocks, Clipboard, Command, ExternalLink, Pin, Search, Settings2, X } from '@lucide/vue'
+import PluginIcon from './PluginIcon.vue'
 import type { LauncherState } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
 import { entries, inputMatches, keywordMatch, packages, reason, type Entry, type Listing } from '../extensions'
@@ -278,7 +279,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
   <div class="launch-stage" @click.self="hide">
     <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @pointerdown.capture="($event.target as Element).closest('button') && skipAutoOpen()">
       <header class="launch-search" @click="menu = undefined">
-        <img class="wt-symbol" src="/worktool.png" alt="" />
+        <span class="wt-symbol"><Command :size="17" /></span>
         <div class="launch-search-field">
           <div v-if="clipboardPreview" class="launch-clipboard-preview" aria-label="剪贴板内容摘要">
             <Clipboard :size="15" aria-hidden="true" />
@@ -302,10 +303,11 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
           <div class="launch-grid">
             <button v-for="tile in group.tiles" :key="tile.key" class="launch-tile" :class="{ selected: selection === tile.key }" :data-tile="tile.key" :title="'app' in tile ? tile.label : tile.plugin.manifest.description" :disabled="busy" @focus="selected = tile.key" @click.stop="open(tile)" @contextmenu.prevent.stop="context(tile, $event)">
               <template v-if="'app' in tile">
-                <img v-if="appIcons[tile.app.id]" class="launch-app-image" :src="appIcons[tile.app.id] ?? undefined" alt="" width="36" height="36" draggable="false" @error="appIcons[tile.app.id] = null" />
+                <img v-if="appIcons[tile.app.id]" class="launch-app-image" :src="appIcons[tile.app.id] ?? undefined" alt="" width="40" height="40" draggable="false" @error="appIcons[tile.app.id] = null" />
                 <span v-else class="launch-app-icon"><AppWindow :size="20" aria-hidden="true" /></span>
               </template>
-              <img v-else :src="tile.plugin.iconUrl" alt="" width="36" height="36" />
+              <PluginIcon v-else :id="tile.plugin.manifest.id" :src="tile.plugin.iconUrl" />
+              <i v-if="tile.key.startsWith('pin:')" class="pin-dot" aria-hidden="true" />
               <span>{{ tile.label }}</span>
             </button>
           </div>
@@ -316,13 +318,13 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
       <footer class="launch-footer">
         <span v-if="error" role="alert" class="status-error">{{ error }}</span>
         <template v-else>
-          <span class="launch-brand">WorkTool</span>
-          <div class="launch-shortcuts"><span><kbd>↑ ↓</kbd> 选中</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 返回</span></div>
+          <span class="launch-brand"><i class="status-dot pulse" />WorkTool</span>
+          <div class="launch-shortcuts"><span><kbd>↑</kbd><kbd>↓</kbd> 选中</span><span><kbd>↵</kbd> 打开</span><span><kbd>Esc</kbd> 返回</span></div>
         </template>
       </footer>
-      <div v-if="menu" ref="menuElement" class="launch-menu" role="group" aria-label="功能操作" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
-        <button :disabled="!state.connected" @click="pin(menu.tile)">{{ menu.tile.entry && saved(menu.tile.entry) ? '取消固定' : '固定功能' }}</button>
-        <button @click="open(menu.tile, true)">打开独立窗口</button>
+      <div v-if="menu" ref="menuElement" class="context-menu launch-menu" role="group" aria-label="功能操作" :style="{ left: `${menu.x}px`, top: `${menu.y}px` }">
+        <button :disabled="!state.connected" @click="pin(menu.tile)"><Pin :size="14" />{{ menu.tile.entry && saved(menu.tile.entry) ? '取消固定' : '固定功能' }}</button>
+        <button @click="open(menu.tile, true)"><ExternalLink :size="14" />打开独立窗口</button>
       </div>
     </main>
   </div>
@@ -330,27 +332,22 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
 
 <style scoped>
 .launch-clipboard-preview {
-  display: flex;
+  display: inline-flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-  max-width: min(42%, 225px);
-  padding: 6px 8px;
-  border-radius: 6px;
-  background: var(--wt-soft);
-  color: var(--wt-accent);
-  font: 12px/1.35 ui-monospace, monospace;
+  max-width: min(42%, 230px);
+  padding: 5px 9px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  flex-shrink: 0;
 }
-.launch-clipboard-preview svg { flex: none; }
 .launch-clipboard-preview span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 .launch-app-image { object-fit: contain; }
-.launch-app-icon {
-  display: grid;
-  place-items: center;
-  width: 36px;
-  height: 36px;
-  border-radius: 10px;
-  background: var(--wt-soft);
-  color: var(--wt-accent);
-}
+.launch-app-icon { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 11px; background: var(--bg-muted); }
 </style>

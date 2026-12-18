@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, Blocks, HardDrive, Keyboard, ListTree, Search, Settings2, Upload } from '@lucide/vue'
+import { ArrowLeft, Blocks, Clipboard, Database, HardDrive, Keyboard, ListTree, Moon, Scissors, Settings2, Shield, Sun, Trash2, Upload } from '@lucide/vue'
 import type { DoubleTapKey, LocalPreferences, QueryEnvironment } from '../../shared/types'
+import UiSwitch from '../../../plugins/sdk/components/UiSwitch.vue'
+import SearchBox from '../../../plugins/sdk/components/SearchBox.vue'
+import PluginIcon from './components/PluginIcon.vue'
+import BrandMark from './components/BrandMark.vue'
+import { theme, setTheme } from './theme'
 import { desktop, initialState, unwrap } from './api'
 import { packages, reason, type InputRule, type Listing } from './extensions'
 import QuestionEndpointSettings from '../../../plugins/question-lookup/components/QuestionEndpointSettings.vue'
@@ -237,15 +242,19 @@ onUnmounted(() => {
 <template>
   <main class="manager" aria-label="WorkTool 管理中心" @keydown="key">
     <header class="manager-bar">
-      <span class="manager-brand"><img class="wt-symbol" src="/worktool.png" alt="" /><strong>WorkTool</strong></span>
+      <span class="manager-brand"><span class="wt-symbol"><BrandMark width="15" height="15" /></span><strong>WorkTool</strong></span>
       <nav aria-label="管理中心">
         <button :aria-current="page === 'catalog' ? 'page' : undefined" @click="navigate('catalog')"><Blocks :size="16" />插件中心</button>
         <button :aria-current="page === 'features' ? 'page' : undefined" @click="navigate('features')"><ListTree :size="16" />所有功能</button>
         <button :aria-current="page === 'settings' ? 'page' : undefined" @click="navigate('settings')"><Settings2 :size="16" />设置</button>
       </nav>
+      <div class="segmented theme-switcher" role="group" aria-label="主题切换">
+        <button :class="{ active: theme === 'light' }" aria-label="白色主题" :aria-pressed="theme === 'light'" @click="setTheme('light')"><Sun :size="14" />白色</button>
+        <button :class="{ active: theme === 'dark' }" aria-label="黑色主题" :aria-pressed="theme === 'dark'" @click="setTheme('dark')"><Moon :size="14" />黑色</button>
+      </div>
     </header>
-    <div v-if="confirmation" class="wt-dialog-backdrop" @click.self="confirmation = undefined">
-      <section class="wt-dialog" role="alertdialog" aria-modal="true" aria-labelledby="manage-dialog-title"><h2 id="manage-dialog-title">{{ confirmation.title }}</h2><p>{{ confirmation.text }}</p><div class="tag-row"><button class="button secondary" @click="confirmation = undefined">取消</button><button class="button primary" @click="confirmAction">确认</button></div></section>
+    <div v-if="confirmation" class="modal-backdrop" @click.self="confirmation = undefined">
+      <section class="modal-box wt-dialog" role="alertdialog" aria-modal="true" aria-labelledby="manage-dialog-title"><h2 id="manage-dialog-title">{{ confirmation.title }}</h2><p>{{ confirmation.text }}</p><div class="tag-row"><button class="button secondary" @click="confirmation = undefined">取消</button><button class="button danger-solid" @click="confirmAction">确认</button></div></section>
     </div>
     <div v-if="failure || toast" class="manager-status" :class="{ 'status-error': failure }" :role="failure ? 'alert' : 'status'">{{ failure || toast }}</div>
     <div v-if="page === 'catalog'" class="manager-split">
@@ -254,35 +263,47 @@ onUnmounted(() => {
         <p v-if="loading" class="quiet">正在读取插件…</p>
         <p v-else-if="!installed.length" class="quiet">暂无已安装插件</p>
         <button v-for="item in installed" :key="item.manifest.id" class="installed-link" :class="{ selected: selected === item.manifest.id }" @click="select(item)">
-          <img :src="item.iconUrl" alt="" width="29" height="29" /><span>{{ item.manifest.name }}</span><small :class="{ active: item.running }">{{ item.running ? '运行中' : item.enabled ? '就绪' : '已停用' }}</small>
+          <PluginIcon :id="item.manifest.id" :src="item.iconUrl" :size="24" /><span>{{ item.manifest.name }}</span><small :class="{ active: item.running }"><i v-if="item.running" class="status-dot pulse" />{{ item.running ? '运行中' : item.enabled ? '就绪' : '已停用' }}</small>
         </button>
       </aside>
       <section class="manager-content">
         <template v-if="detail">
           <button class="text-button" @click="navigate('catalog')"><ArrowLeft :size="15" />返回插件目录</button>
           <header class="plugin-detail-heading">
-            <img :src="detail.iconUrl" alt="" width="64" height="64" />
-            <div><h1>{{ detail.manifest.name }}</h1><div class="tag-row"><span class="wt-label">{{ detail.manifest.version }}</span><span class="wt-label">{{ detail.source === 'official' ? 'WorkTool 官方' : '本地插件包' }}</span><span class="wt-label">{{ detail.manifest.category }}</span></div></div>
+            <PluginIcon :id="detail.manifest.id" :src="detail.iconUrl" :size="56" />
+            <div><h1>{{ detail.manifest.name }}</h1><div class="tag-row"><span class="badge">{{ detail.manifest.version }}</span><span class="badge badge-accent">{{ detail.source === 'official' ? 'WorkTool 官方' : '本地插件包' }}</span><span class="badge">{{ detail.manifest.category }}</span>
+                <span v-if="detail.running" class="badge badge-emerald"><i class="status-dot pulse" />运行中 ({{ detail.running }})</span>
+              </div>
+              <p class="detail-description">{{ detail.manifest.description }}</p>
+            </div>
           </header>
-          <p class="detail-description">{{ detail.manifest.description }}</p>
           <div class="tag-row detail-actions">
             <button v-if="packageFile || !detail.installed || detail.catalogVersion && detail.catalogVersion !== detail.manifest.version" class="button primary" :disabled="busy || !!matchedInstalled?.running" @click="install(detail)">{{ matchedInstalled ? '更新' : '安装' }}</button>
             <button v-if="detail.installed && detail.enabled && !packageFile" class="button primary" :disabled="busy" @click="open(detail)">打开</button>
             <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, detail.enabled ? 'disable' : 'enable')">{{ detail.enabled ? '停用' : '启用' }}</button>
-            <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, 'uninstall')">卸载</button>
+            <button v-if="detail.installed && !packageFile" class="button danger" :disabled="busy || !!detail.running" @click="manage(detail, 'uninstall')"><Trash2 :size="14" />卸载</button>
             <button v-if="(detail.manifest.permissions.includes('storage') || detail.manifest.id === 'clipboard') && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="clear(detail)">清除存储数据</button>
           </div>
-          <p v-if="detail.running" class="quiet">正在运行 {{ detail.running }} 个工作区</p>
-          <section class="detail-section"><h2>功能入口</h2><div v-for="entry in detail.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><button v-if="detail.installed && detail.enabled" class="text-button" :disabled="busy" @click="open(detail, entry)">打开</button></div></section>
-          <section class="detail-section"><h2>权限</h2><div class="tag-row"><span v-for="permission in detail.manifest.permissions" :key="permission" class="wt-label">{{ permissionNames[permission] || permission }}</span><span v-if="!detail.manifest.permissions.length" class="quiet">无额外权限</span></div></section>
+          <section class="detail-section"><h2>功能入口</h2><div class="feature-list-card"><div v-for="entry in detail.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><button v-if="detail.installed && detail.enabled" class="button soft sm" :disabled="busy" @click="open(detail, entry)">打开</button></div></div></section>
+          <section class="detail-section"><h2>权限</h2><div class="tag-row"><span v-for="permission in detail.manifest.permissions" :key="permission" class="badge"><Shield :size="12" />{{ permissionNames[permission] || permission }}</span><span v-if="!detail.manifest.permissions.length" class="quiet">无额外权限</span></div></section>
         </template>
         <template v-else>
           <header class="manager-heading"><h1>插件目录</h1><button class="button secondary" :disabled="busy" @click="importPackage"><Upload :size="16" />安装本地包</button></header>
-          <label class="manager-search"><Search :size="17" /><input v-model="search" placeholder="搜索插件或功能" aria-label="搜索插件或功能" /></label>
-          <div class="tag-row categories"><button class="wt-label" :class="{ selected: category === '' }" @click="category = ''">全部</button><button v-for="item in categories" :key="item" class="wt-label" :class="{ selected: category === item }" @click="category = item">{{ item }}</button></div>
-          <h2>{{ search ? '搜索结果' : '可安装与已安装插件' }}</h2>
+          <SearchBox class="manager-search"><input v-model="search" placeholder="搜索插件或功能" aria-label="搜索插件或功能" /></SearchBox>
+          <div class="chip-bar"><button class="chip" :class="{ selected: category === '' }" @click="category = ''">全部 ({{ list.length }})</button><button v-for="item in categories" :key="item" class="chip" :class="{ selected: category === item }" @click="category = item">{{ item }}</button></div>
+          <h2 v-if="search" class="search-heading">搜索结果</h2>
           <div class="plugin-directory">
-            <button v-for="item in filtered" :key="item.manifest.id" class="directory-card" @click="select(item)"><img :src="item.iconUrl" alt="" width="43" height="43" /><span><strong>{{ item.manifest.name }}</strong><small>{{ item.manifest.description }}</small></span><span class="wt-label">{{ item.installed ? '已安装' : '可安装' }}</span></button>
+            <button v-for="item in filtered" :key="item.manifest.id" class="directory-card" @click="select(item)">
+              <PluginIcon :id="item.manifest.id" :src="item.iconUrl" />
+              <span class="directory-card-info">
+                <span class="directory-card-top">
+                  <strong>{{ item.manifest.name }}</strong>
+                  <span class="badge" :class="!item.installed ? 'badge-accent' : item.enabled ? 'badge-emerald' : ''">{{ item.installed ? (item.enabled ? '已安装' : '已停用') : '可安装' }}</span>
+                </span>
+                <span class="description">{{ item.manifest.description }}</span>
+                <span class="directory-card-meta">v{{ item.manifest.version }} · {{ item.manifest.category }} · {{ item.manifest.features.length }} 个入口</span>
+              </span>
+            </button>
           </div>
           <p v-if="!loading && !filtered.length" class="quiet">没有符合条件的插件</p>
         </template>
@@ -290,10 +311,12 @@ onUnmounted(() => {
     </div>
     <div v-else-if="page === 'features'" class="manager-content feature-list">
       <header class="manager-heading"><h1>所有功能</h1></header>
-      <label class="manager-search"><Search :size="17" /><input v-model="search" placeholder="搜索名称或别名" aria-label="搜索名称或别名" /></label>
+      <SearchBox class="manager-search"><input v-model="search" placeholder="搜索名称或别名" aria-label="搜索名称或别名" /></SearchBox>
       <section v-for="item in filtered.filter(entry => entry.installed)" :key="item.manifest.id" class="detail-section">
-        <h2 class="feature-plugin"><img :src="item.iconUrl" alt="" width="27" height="27" />{{ item.manifest.name }}</h2>
-        <div v-for="entry in item.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><span v-if="entry.input" class="wt-label">{{ inputRuleLabel(entry.input) }} · {{ entry.input.maxBytes.toLocaleString() }} B</span><button class="text-button" :disabled="busy || !item.enabled" @click="open(item, entry)">打开</button></div>
+        <h2 class="feature-plugin"><PluginIcon :id="item.manifest.id" :src="item.iconUrl" :size="24" />{{ item.manifest.name }} <span class="badge">{{ item.manifest.features.length }} 项</span></h2>
+        <div class="feature-list-card">
+        <div v-for="entry in item.manifest.features" :key="entry.id" class="feature-row"><div><strong>{{ entry.name }}</strong><small>{{ entry.aliases.join(' · ') }}</small></div><span v-if="entry.input" class="badge badge-indigo">{{ inputRuleLabel(entry.input) }} · {{ entry.input.maxBytes.toLocaleString() }} B</span><button class="button soft sm" :disabled="busy || !item.enabled" @click="open(item, entry)">打开</button></div>
+        </div>
       </section>
       <p v-if="!loading && !filtered.some(item => item.installed)" class="quiet">没有符合条件的已安装功能</p>
     </div>
@@ -302,14 +325,15 @@ onUnmounted(() => {
         <button :class="{ selected: settingsTab === 'general' }" @click="settingsTab = 'general'"><Keyboard :size="17" />桌面与快捷键</button>
         <button :class="{ selected: settingsTab === 'storage' }" @click="settingsTab = 'storage'"><HardDrive :size="17" />本机存储</button>
         <h2 v-if="clipboardEnabled || screenshotEnabled || installed.some(item => item.manifest.id === 'question-lookup')">插件设置</h2>
-        <button v-if="clipboardEnabled" :class="{ selected: settingsTab === 'clipboard' }" @click="settingsTab = 'clipboard'">剪贴板</button>
-        <button v-if="screenshotEnabled" :class="{ selected: settingsTab === 'screenshot' }" @click="settingsTab = 'screenshot'">截图</button>
-        <button v-if="installed.some(item => item.manifest.id === 'question-lookup')" :class="{ selected: settingsTab === 'question-lookup' }" @click="settingsTab = 'question-lookup'">题目数据查询</button>
+        <button v-if="clipboardEnabled" :class="{ selected: settingsTab === 'clipboard' }" @click="settingsTab = 'clipboard'"><Clipboard :size="16" />剪贴板</button>
+        <button v-if="screenshotEnabled" :class="{ selected: settingsTab === 'screenshot' }" @click="settingsTab = 'screenshot'"><Scissors :size="16" />截图</button>
+        <button v-if="installed.some(item => item.manifest.id === 'question-lookup')" :class="{ selected: settingsTab === 'question-lookup' }" @click="settingsTab = 'question-lookup'"><Database :size="16" />题目数据查询</button>
       </aside>
       <section class="manager-content">
         <template v-if="settingsTab === 'general'">
           <header class="manager-heading"><h1>桌面与快捷键</h1></header>
           <form class="settings-lines" @submit.prevent="saveLocal">
+            <h2>启动器唤起</h2>
             <label class="settings-line"><span><strong>全局唤起快捷键</strong><small>点击输入框后录入组合键</small></span><input :value="formatShortcut(localForm.shortcut)" aria-label="全局唤起快捷键" readonly @focus="focusShortcut" @blur="blurShortcut" @keydown="captureShortcut" /></label>
             <label v-if="state.platform === 'darwin' || state.platform === 'win32'" class="settings-line">
               <span><strong>双击按键唤起</strong><small>{{ state.platform === 'darwin' ? '连续轻按并松开同一个修饰键两次。首次使用需开启输入监控。' : '连续轻按并松开同一个修饰键两次。' }}</small></span>
@@ -320,7 +344,7 @@ onUnmounted(() => {
                 <option value="meta">{{ state.platform === 'darwin' ? 'Command' : 'Windows' }}</option>
               </select>
             </label>
-            <label class="settings-line"><span><strong>桌面悬浮按钮</strong><small>拖动后自动吸边并记住位置</small></span><input v-model="localForm.floating" type="checkbox" /></label>
+            <label class="settings-line"><span><strong>桌面悬浮按钮</strong><small>拖动后自动吸边并记住位置</small></span><UiSwitch v-model="localForm.floating" /></label>
             <div class="form-actions">
               <button class="button secondary" type="button" @click="localForm.shortcut = initialState.preferences.shortcut">恢复默认快捷键</button>
               <button v-if="state.platform === 'darwin'" class="button secondary" type="button" @click="localForm.shortcut = 'Alt+Space'">使用 Option + 空格</button>
@@ -356,17 +380,20 @@ onUnmounted(() => {
             <h2>操作方式</h2>
             <label class="settings-line">按回车键<select v-model="clipboardPreferences.enter"><option value="paste">执行粘贴</option><option value="copy">复制</option></select></label>
             <label class="settings-line">鼠标双击<select v-model="clipboardPreferences.doubleClick"><option value="paste">执行粘贴</option><option value="copy">复制</option></select></label>
-            <label class="settings-line">多选文本分隔符<textarea v-model="clipboardPreferences.separator" rows="2" maxlength="256" /></label>
-            <button class="text-button" type="button" @click="clipboardPreferences.separator = '\n'">使用换行分隔</button>
+            <div class="settings-line">
+              <label for="clip-separator">多选文本分隔符</label>
+              <textarea id="clip-separator" v-model="clipboardPreferences.separator" rows="2" maxlength="256" />
+              <button class="button secondary sm" type="button" @click="clipboardPreferences.separator = '\n'">使用换行分隔</button>
+            </div>
             <h2 class="detail-section">历史记录</h2>
-            <label class="settings-line">记录到本机<input v-model="clipboardPreferences.recording" type="checkbox" /></label>
+            <label class="settings-line">记录到本机<UiSwitch v-model="clipboardPreferences.recording" /></label>
             <label class="settings-line">普通历史条数<input v-model.number="clipboardPreferences.maxItems" type="number" min="1" max="5000" required /></label>
             <label class="settings-line">普通历史容量（MiB）<input v-model.number="clipboardPreferences.maxMib" type="number" min="1" max="256" required /></label>
             <div class="form-actions"><button class="button primary" type="submit" :disabled="busy">保存偏好设置</button></div>
           </form>
           <div v-if="clipboardPreferences" class="settings-lines detail-section">
-            <label class="settings-line">清空时保留收藏<input v-model="keepClipboardFavorites" type="checkbox" /></label>
-            <button class="button secondary" :disabled="busy" @click="askClearClipboard">清空历史…</button>
+            <label class="settings-line">清空时保留收藏<UiSwitch v-model="keepClipboardFavorites" /></label>
+            <button class="button danger" :disabled="busy" @click="askClearClipboard">清空历史…</button>
           </div>
         </template>
         <template v-else-if="settingsTab === 'screenshot'">
@@ -383,17 +410,17 @@ onUnmounted(() => {
         </template>
         <template v-else-if="settingsTab === 'storage'">
           <header class="manager-heading"><h1>本机存储</h1></header>
-          <div class="settings-line storage-directory">
+          <div class="settings-line card storage-directory">
             <span><strong>当前目录</strong><small>{{ state.storageDirectory }}</small></span>
             <button class="button secondary" :disabled="busy || !state.storageDirectory" @click="chooseStorageDirectory">选择目录…</button>
           </div>
-          <p class="quiet">收藏、历史、日程和插件设置随目录迁移。验证器使用独立的本机加密保险库。</p>
+          <p class="callout">收藏、历史、日程和插件设置随目录迁移。验证器使用独立的本机加密保险库。</p>
           <p v-if="state.legacyDatabase" class="quiet">旧版仅存于 MySQL 的数据仍在原库。本机存储使用已有的本机记录。</p>
         </template>
         <template v-else>
           <header class="manager-heading"><h1>题目数据查询</h1></header>
           <div class="settings-line"><label for="endpoint-environment">配置环境</label>
-            <select id="endpoint-environment" v-model="endpointEnvironment" :disabled="endpointSaving">
+            <select id="endpoint-environment" :class="{ production: endpointEnvironment === 'production' }" v-model="endpointEnvironment" :disabled="endpointSaving">
               <option value="test">测试环境</option><option value="production">正式环境</option>
             </select>
           </div>

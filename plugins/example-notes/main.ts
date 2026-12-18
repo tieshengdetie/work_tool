@@ -1,6 +1,8 @@
 import { createApp, h, onMounted, ref } from 'vue'
 import { activation, storage, unwrap, workspace } from '../sdk'
+import { Save, StickyNote } from '@lucide/vue'
 import '../sdk/plugin.css'
+import './notes.css'
 
 void activation().then(() => createApp({
   setup() {
@@ -21,14 +23,25 @@ void activation().then(() => createApp({
       } catch (error) { status.value = (error as Error).message }
       finally { busy.value = false }
     }
-    return () => h('main', { class: 'plugin-page' }, [
-      h('h1', '随手记'),
-      h('label', { class: 'field' }, [h('span', '便签'), h('textarea', {
-        rows: 10, value: note.value, disabled: busy.value,
-        onInput: (event: Event) => { note.value = (event.target as HTMLTextAreaElement).value; void workspace.dirty(true) }
-      })]),
-      h('button', { class: 'button primary', disabled: busy.value, onClick: save }, '保存便签'),
-      h('p', { role: 'status' }, status.value)
+    return () => h('main', { class: 'plugin-page notes-page' }, [
+      h('header', { class: 'page-heading' }, [
+        h('h1', [h(StickyNote, { size: 21 }), '随手记']),
+        h('button', { class: 'button primary', disabled: busy.value, onClick: save }, [h(Save, { size: 15 }), '保存便签']),
+      ]),
+      h('section', { class: 'card notes-editor' }, [
+        h('textarea', {
+          'aria-label': '便签', placeholder: '写下想法…', rows: 10, value: note.value, disabled: busy.value,
+          onInput: (event: Event) => {
+            note.value = (event.target as HTMLTextAreaElement).value
+            status.value = '未保存'
+            void workspace.dirty(true)
+          },
+        }),
+        h('footer', [
+          h('p', { role: 'status', class: { unsaved: status.value === '未保存' } }, status.value),
+          h('span', `${note.value.length} 字符`),
+        ]),
+      ]),
     ])
   }
 }).mount('#app'))

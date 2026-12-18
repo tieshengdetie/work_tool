@@ -1,5 +1,6 @@
 @import './base.css';
 
-:root { --accent: #26695b; --accent-hover: #1d5347; --canvas: #f5f3ef; --line: #dcd8cf; --text-secondary: #696e63; background: var(--canvas); color: #262d29; }
-body { background: var(--canvas); }
-#app > .plugin-page:not(.json-plugin-page) { padding: 13px 15px 20px; }
+#app { height: 100%; }
+.plugin-page { width: 100%; max-width: 1080px; margin-inline: auto; padding: 22px 24px 28px; }
+.plugin-toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+@media (max-width: 720px) { .plugin-page { padding: 14px; } }

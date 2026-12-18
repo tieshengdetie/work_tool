@@ -130,7 +130,14 @@ function revealPath(path: string[]): void {
   if (next.size !== collapsedPaths.value.size) collapsedPaths.value = next
 }
 
-defineExpose({ searchTargets, revealPath })
+function toggleSecondLevel() {
+  collapsedPaths.value = collapsedPaths.value.size ? new Set() : new Set(
+    lines.value.flatMap(line => line.depth === 1 && line.nodeId ? [line.nodeId] : [])
+  )
+}
+const hasFolds = computed(() => collapsedPaths.value.size > 0)
+const canFold = computed(() => lines.value.some(line => line.depth === 1 && line.nodeId))
+defineExpose({ searchTargets, revealPath, toggleSecondLevel, hasFolds, canFold })
 
 function toggle(path: string): void {
   const next = new Set(collapsedPaths.value)
@@ -235,7 +242,7 @@ function imageValue(value: unknown, key: string): boolean {
         <template v-if="line.kind === 'container'">
           <span class="json-syntax-punctuation">{{ line.opening }}</span>
           <template v-if="line.collapsed">
-            <span class="json-syntax-folded"> … {{ line.itemCount }} 项 </span>
+            <button type="button" class="json-syntax-folded" title="展开 JSON 节点" @click="line.nodeId && toggle(line.nodeId)">… {{ line.itemCount }} 项</button>
             <span class="json-syntax-punctuation">{{ line.closing }}</span>
           </template>
           <span v-if="line.collapsed && (line.comma || pending && samePath(pending.afterPath, line.path ?? []))" class="json-syntax-punctuation">,</span>
@@ -270,154 +277,76 @@ function imageValue(value: unknown, key: string): boolean {
 
 <style scoped>
 .json-code-editor {
+  --key: #0f766e;
+  --string: #b45309;
+  --number: #4f46e5;
+  --boolean: #be123c;
   min-width: max-content;
-  color: #29323f;
-  background: #fff;
-  font: 13px/1.72 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+  background: var(--bg-surface);
+  font: 13px/24px var(--font-mono);
 }
-
-.json-code-line {
-  display: flex;
-  min-height: 24px;
-  white-space: pre;
+[data-theme="dark"] .json-code-editor {
+  --key: #5eead4;
+  --string: #fcd34d;
+  --number: #a5b4fc;
+  --boolean: #fda4af;
 }
-
-.json-code-line:hover .json-code-content {
-  background: #f5f8fc;
-}
-
+.json-code-line { display: flex; min-height: 25px; white-space: pre; }
+.json-code-line:hover { background: var(--bg-subtle); }
 .json-line-gutter {
   position: sticky;
   left: 0;
   z-index: 1;
   display: grid;
-  grid-template-columns: 46px 24px;
+  grid-template-columns: 1fr 14px;
+  align-content: start;
   align-items: center;
-  width: 78px;
-  min-width: 78px;
-  height: 24px;
-  padding: 0 4px 0 0;
-  color: #8c98a8;
-  background: #fafbfd;
-  border: 0;
-  border-right: 1px solid #e4e8ee;
-  font: inherit;
+  flex: 0 0 66px;
+  height: auto;
+  padding: 0 6px 0 2px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border-right: 1px solid var(--border-subtle);
   text-align: right;
   user-select: none;
+  cursor: default;
 }
-
-.json-line-gutter.is-foldable {
-  cursor: pointer;
+.json-line-gutter.is-foldable { cursor: pointer; }
+.json-line-gutter.is-foldable:is(:hover, :focus-visible, [aria-expanded="false"]) {
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 40px var(--accent-soft);
+  color: var(--accent-hover);
+  font-weight: 600;
+  border-radius: 5px;
 }
-
-.json-line-gutter.is-foldable:hover {
-  color: #273b63;
-  background: #e8eef7;
-}
-
-.json-fold-icon,
-.json-fold-icon-space {
-  grid-column: 2;
-  grid-row: 1;
-  width: 16px;
-  height: 16px;
-  color: #53677f;
-}
-
-.json-fold-icon-space {
-  display: block;
-}
-
-.json-line-number {
-  grid-column: 1;
-  grid-row: 1;
-  padding-right: 8px;
-  color: #8a97a7;
-  font-size: 12px;
-  line-height: 24px;
-}
-
-.json-code-content {
-  min-width: max-content;
-  min-height: 24px;
-  padding-right: 18px;
-}
-
+.json-line-number { grid-area: 1 / 1; padding-right: 4px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.json-fold-icon, .json-fold-icon-space { grid-area: 1 / 2; }
+.json-code-content { min-width: max-content; margin-left: 12px; padding-right: 14px; }
 .json-code-editor.json-wrap { min-width: 0; width: 100%; }
-.json-wrap .json-code-line { white-space: pre-wrap; align-items: stretch; }
-.json-wrap .json-line-gutter { height: auto; min-height: 24px; align-content: start; }
 .json-wrap .json-code-content { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-
-.json-syntax-key {
-  color: #a52d3d;
-}
-
-.json-syntax-colon,
-.json-syntax-punctuation {
-  color: #6f7887;
-}
-
-.json-syntax-value {
-  color: #1768b2;
-}
-
-.json-editable-value {
-  display: inline-block;
-  min-width: 1ch;
-  padding: 0 1px;
-  border: 0;
-  border-bottom: 1px solid transparent;
-  outline: 0;
-  background: transparent;
-  font: inherit;
-  color: #1768b2;
-  white-space: pre;
-}
-
-.json-editable-value:focus {
-  border-bottom-color: #8aa4d6;
-  background: #f2f6ff;
-}
-
-.json-editable-key { display: inline-block; border-bottom: 1px solid transparent; outline: 0; }
-.json-editable-key:focus { border-bottom-color: #d58b98; background: #fff3f4; }
-.json-pending-key, .json-pending-value { min-width: 1ch; }
+.json-syntax-key, .json-editable-key { color: var(--key); font-weight: 550; }
+.json-syntax-colon, .json-syntax-punctuation { color: var(--text-muted); }
+.json-syntax-colon { margin-right: .55ch; }
+.json-editable-value, .json-editable-key { display: inline-block; min-width: 1ch; outline: none; border-bottom: 1px solid transparent; }
+.json-editable-value { padding-inline: 1px; }
+.json-editable-value:focus, .json-editable-key:focus { border-color: var(--accent); background: var(--accent-soft); }
 .json-search-token { position: relative; isolation: isolate; display: inline-block; }
 .json-search-token > .json-search-highlights { position: absolute; z-index: -1; inset: 0; white-space: pre; }
 .value-token > .json-search-highlights { padding-inline: 1px; }
-
-.json-editable-value.json-type-string { color: #0068c9; }
-.json-editable-value.json-type-number { color: #1264a5; }
-.json-editable-value.json-type-boolean { color: #834eaa; }
-.json-editable-value.json-type-null { color: #818b99; }
-.json-editable-image { cursor: zoom-in; text-decoration: underline; text-decoration-color: #74a6d1; text-underline-offset: 2px; }
-
-.json-type-string {
-  color: #0068c9;
-}
-
-.json-type-number {
-  color: #1264a5;
-}
-
-.json-type-boolean {
-  color: #834eaa;
-}
-
-.json-type-null,
-.json-type-undefined {
-  color: #818b99;
-}
-
-.json-syntax-image {
-  cursor: zoom-in;
-  text-decoration: underline;
-  text-decoration-color: #74a6d1;
-  text-underline-offset: 2px;
-}
-
+.json-type-string, .json-syntax-image { color: var(--string); }
+.json-type-number { color: var(--number); }
+.json-type-boolean, .json-type-null { color: var(--boolean); }
+.json-type-undefined { color: var(--text-muted); }
+.json-editable-image, .json-syntax-image { cursor: zoom-in; text-decoration: underline; text-underline-offset: 2px; }
 .json-syntax-folded {
-  color: #7f8998;
-  font-style: italic;
+  margin: 0 4px;
+  padding: 0 7px;
+  height: 19px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-hover);
+  font: 600 11px/17px var(--font-mono);
 }
+.json-syntax-folded:hover { background: var(--accent-soft-hover); }
 </style>

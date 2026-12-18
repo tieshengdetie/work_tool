@@ -42,8 +42,8 @@ onUnmounted(() => window.removeEventListener('resize', resize))
 </template>
 
 <style scoped>
-.json-image-preview { position: fixed; z-index: 100; overflow: hidden; border-radius: 6px; background: #fff; box-shadow: 0 0 0 1px #dce2ed, 0 12px 36px #1b2d4a38; pointer-events: none; }
+.json-image-preview { position: fixed; z-index: 100; overflow: hidden; border-radius: var(--radius-md); background: var(--bg-surface); box-shadow: 0 0 0 1px var(--border-strong), var(--shadow-lg); pointer-events: none; }
 .json-image-preview img { display: block; width: 100%; height: 100%; object-fit: contain; }
 .json-image-preview img.pending { opacity: 0; }
-.preview-message { position: absolute; inset: 0; display: grid; place-items: center; color: #8791a3; font-size: 13px; }
+.preview-message { position: absolute; inset: 0; display: grid; place-items: center; color: var(--text-muted); font-size: 13px; }
 </style>

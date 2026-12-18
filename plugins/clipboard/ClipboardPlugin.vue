@@ -315,17 +315,19 @@ onUnmounted(() => {
 
 <template>
   <main ref="shell" tabindex="-1" class="clip-shell" @keydown="keydown" @click.self="menu = undefined">
-    <header class="clip-header">
+    <div class="clip-top">
+      <header class="clip-header">
       <div class="title"><Clipboard :size="21" /><h1>剪贴板</h1></div>
-      <button class="recording" :class="{on:preferences.recording}" :disabled="busy" @click="toggleRecording">
-        <span></span>{{ preferences.recording ? '正在记录' : '开启记录' }}
+      <button class="badge" :class="{'badge-emerald':preferences.recording}" :disabled="busy" @click="toggleRecording">
+        <span class="status-dot" :class="{ pulse: preferences.recording }"></span>{{ preferences.recording ? '正在记录' : '开启记录' }}
       </button>
-      <button class="clip-icon" title="剪贴板设置" aria-label="剪贴板设置" @click="settings"><Settings2 :size="18" /></button>
+      <button class="icon-button" title="剪贴板设置" aria-label="剪贴板设置" @click="settings"><Settings2 :size="18" /></button>
     </header>
-      <div class="clip-search"><Search :size="18" /><input ref="search" v-model="query" aria-label="搜索剪贴板历史" placeholder="搜索文本、文件名或路径" autocomplete="off" maxlength="1024" /><button v-if="query" class="clip-icon" aria-label="清空搜索" @click="query = ''; search?.focus()"><X :size="16" /></button></div>
-      <nav class="clip-filters" aria-label="历史分类">
+      <div class="search-box"><Search :size="18" /><input ref="search" v-model="query" aria-label="搜索剪贴板历史" placeholder="搜索文本、文件名或路径" autocomplete="off" maxlength="1024" /><button v-if="query" class="icon-button" aria-label="清空搜索" @click="query = ''; search?.focus()"><X :size="16" /></button></div>
+      <nav class="clip-filters segmented" aria-label="历史分类">
         <button v-for="filter in filters" :key="filter.id" :aria-pressed="filter.id === category" @click="category = filter.id">{{ filter.text }}</button>
       </nav>
+    </div>
       <div class="clip-body" @click.self="menu = undefined">
         <section ref="scroller" class="clip-list" aria-label="历史记录" :aria-busy="pending">
           <p v-if="pending && !rows.length" class="empty">正在读取历史…</p>
@@ -344,7 +346,7 @@ onUnmounted(() => {
                   <span class="row-title"><strong>{{ row.title }}</strong><small>{{ dateFormat.format(row.time) }} · {{ row.kind === 'image' ? row.width + ' × ' + row.height : row.count + (row.kind === 'text' ? ' 字符' : ' 项') }}</small></span>
                   <Star v-if="row.starred" class="star" :size="15" fill="currentColor" aria-label="已收藏" />
                 </button>
-                <button :id="'clipboard-toggle-' + row.id" class="clip-icon row-toggle" :aria-expanded="expanded === row.id"
+                <button :id="'clipboard-toggle-' + row.id" class="icon-button row-toggle" :aria-expanded="expanded === row.id"
                   :aria-label="expanded === row.id ? '收起条目' : '展开条目'" :title="expanded === row.id ? '收起条目' : '展开条目'"
                   @click="togglePreview(row.id)"><ChevronDown :size="17" /></button>
               </div>
@@ -359,26 +361,26 @@ onUnmounted(() => {
           <button v-if="more" class="clip-load" :disabled="pending" @click="refresh(false, true)">加载更多</button>
         </section>
       </div>
-      <div v-if="failure || recordingError" class="clip-message error" role="alert">{{ failure || recordingError }}</div>
-      <div v-else-if="status || restricted" class="clip-message" role="status">{{ status || restricted }}</div>
+      <div v-if="failure || recordingError" class="inline-message clip-message error" role="alert">{{ failure || recordingError }}</div>
+      <div v-else-if="status || restricted" class="inline-message clip-message" role="status">{{ status || restricted }}</div>
       <footer class="clip-footer">
         <span>{{ selected.length ? '已选 ' + selected.length + ' 项' : '' }}</span>
-        <button class="clip-icon" :disabled="!selected.length || busy" :title="allStarred ? '取消收藏' : '收藏'" :aria-label="allStarred ? '取消收藏' : '收藏'" @click="star"><Star :size="17" :fill="allStarred ? 'currentColor' : 'none'" /></button>
-        <button class="clip-icon" :disabled="!selected.length || busy" aria-label="删除选中条目" title="删除选中条目" @click="askRemove"><Trash2 :size="17" /></button>
-        <button class="clip-secondary" :disabled="!actionable" @click="perform('copy')"><Copy :size="15" />复制</button>
-        <button class="clip-primary" :disabled="!actionable" @click="perform('paste')">粘贴</button>
-        <button v-if="draggable" class="clip-secondary drag" @pointerdown="beginDrag" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag" @lostpointercapture="endDrag">按住拖出</button>
+        <button class="icon-button" :disabled="!selected.length || busy" :title="allStarred ? '取消收藏' : '收藏'" :aria-label="allStarred ? '取消收藏' : '收藏'" @click="star"><Star :size="17" :fill="allStarred ? 'currentColor' : 'none'" /></button>
+        <button class="icon-button" :disabled="!selected.length || busy" aria-label="删除选中条目" title="删除选中条目" @click="askRemove"><Trash2 :size="17" /></button>
+        <button class="button secondary" :disabled="!actionable" @click="perform('copy')"><Copy :size="15" />复制</button>
+        <button class="button primary" :disabled="!actionable" @click="perform('paste')">粘贴</button>
+        <button v-if="draggable" class="button secondary drag" @pointerdown="beginDrag" @pointermove="moveDrag" @pointerup="endDrag" @pointercancel="endDrag" @lostpointercapture="endDrag">按住拖出</button>
       </footer>
-    <div v-if="menu" class="clip-menu" role="group" aria-label="条目操作" :style="{left: menu.x + 'px', top: menu.y + 'px'}">
+    <div v-if="menu" class="context-menu" role="group" aria-label="条目操作" :style="{left: menu.x + 'px', top: menu.y + 'px'}">
       <button ref="menuButton" :disabled="!actionable" @click="perform('copy')">复制</button>
       <button :disabled="!actionable" @click="perform('paste')">粘贴</button>
       <button @click="star">{{ allStarred ? '取消收藏' : '收藏' }}</button>
-      <button @click="askRemove">删除</button>
+      <button class="danger" @click="askRemove">删除</button>
     </div>
-    <div v-if="confirmation" class="clip-overlay" @click.self="confirmation = false">
-      <section class="clip-dialog" role="alertdialog" aria-modal="true" aria-label="确认删除">
-        <h2>删除选中条目？</h2>
-        <div class="dialog-actions"><button class="clip-secondary" @click="confirmation = false">取消</button><button class="clip-primary" @click="confirmRemoval">确认</button></div>
+    <div v-if="confirmation" class="modal-backdrop" @click.self="confirmation = false">
+      <section class="modal-box" role="alertdialog" aria-modal="true" aria-label="确认删除">
+        <h2 class="modal-head">删除选中条目？</h2>
+        <div class="modal-foot"><button class="button secondary" @click="confirmation = false">取消</button><button class="button danger-solid" @click="confirmRemoval">确认</button></div>
       </section>
     </div>
   </main>

@@ -17,5 +17,5 @@ defineProps<{ status: JudgeStatus }>()
 </template>
 
 <style scoped>
-.judge-symbol { display: inline-block; width: 1.5em; height: 1em; flex-shrink: 0; vertical-align: middle; overflow: visible; }
+.judge-symbol { shape-rendering: geometricPrecision; color: inherit; display: inline-block; width: 1.5em; height: 1em; flex-shrink: 0; vertical-align: middle; overflow: visible; }
 </style>

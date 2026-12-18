@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { submitInSandbox } from '../../sdk/submit'
 import { request, subscribe } from '../../sdk/index'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { AlertCircle, Braces, Clipboard, Image as ImageIcon, LoaderCircle, Search, Settings2 } from '@lucide/vue'
@@ -271,22 +272,24 @@ onUnmounted(() => {
 
 <template>
   <section class="plugin-page question-page">
-    <div class="plugin-toolbar"><span>独立应用窗口</span><button class="text-button" :disabled="configurationBusy" @click="endpointSettingsOpen = !endpointSettingsOpen"><Settings2 :size="14" />接口地址设置</button></div>
-    <header class="page-heading"><div><h1>题目数据查询</h1><p>查询题目数据、学生作答图片、批改结果与任务学生列表。</p></div><button v-if="activeTab === 'questions'" class="button secondary" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button></header>
-    <QueryEnvironmentSwitch :disabled="configurationBusy" />
+    <header class="page-heading">
+      <h1>题目数据查询</h1>
+      <QueryEnvironmentSwitch :disabled="configurationBusy" />
+      <button class="button secondary sm" :aria-expanded="endpointSettingsOpen" :disabled="configurationBusy" @click="endpointSettingsOpen = !endpointSettingsOpen"><Settings2 :size="14" />接口地址设置</button>
+      <button v-if="activeTab === 'questions'" class="button soft sm" :disabled="!!busy" @click="lookupClipboard"><Clipboard :size="15" />读取剪贴板</button>
+    </header>
     <QuestionEndpointSettings v-if="endpointSettingsOpen" :environment="queryEnvironment" :api="desktop" @busy="endpointConfigurationBusy = $event" />
-    <nav class="lookup-tabs settings-nav" role="tablist" aria-label="查询类型">
+    <nav class="lookup-tabs segmented" role="tablist" aria-label="查询类型">
       <button id="student-images-tab" role="tab" :aria-selected="activeTab === 'images'" aria-controls="student-images-panel" :class="{ active: activeTab === 'images' }" @click="activeTab = 'images'; imagesVisited = true">学生作答图查询</button>
       <button id="question-query-tab" role="tab" :aria-selected="activeTab === 'questions'" aria-controls="question-query-panel" :class="{ active: activeTab === 'questions' }" @click="activeTab = 'questions'">题目数据查询</button>
       <button id="task-query-tab" role="tab" :aria-selected="activeTab === 'tasks'" aria-controls="task-query-panel" :class="{ active: activeTab === 'tasks' }" @click="activeTab = 'tasks'; tasksVisited = true">任务数据查询</button>
     </nav>
     <div v-show="activeTab === 'questions'" id="question-query-panel" role="tabpanel" aria-labelledby="question-query-tab">
-    <div class="plugin-notice"><Search :size="16" /><p>支持 question_id=…、scan_req_id=… 这样的 JSON、日志或链接文本。只有 question_id 时只查询 processed_data。</p></div>
     <form class="settings-card lookup-input-card" @submit.prevent="query(scanReqId.trim() ? 'both' : 'processed')">
-      <div class="section-title"><div><h2>查询条件</h2><p>也可以手动填写编号。</p></div><span class="pill">只读查询</span></div>
+      <div class="section-title"><div><h2>查询条件</h2><p>剪贴板支持 JSON、日志或链接。仅填 question_id 时查询 processed_data。</p></div><span class="badge badge-emerald">只读查询</span></div>
       <div class="form-grid"><label class="field"><span>question_id <b>*</b></span><input v-model.trim="questionId" inputmode="numeric" placeholder="例如 409185873957146" /></label><label class="field"><span>scan_req_id</span><input v-model.trim="scanReqId" inputmode="numeric" placeholder="可选，例如 411517018933147" /></label></div>
       <div class="form-actions">
-        <button type="submit" class="button primary" :disabled="!!busy || !questionId">
+        <button type="submit" @click="submitInSandbox" class="button primary" :disabled="!!busy || !questionId">
           <LoaderCircle v-if="busy === (scanReqId ? 'both' : 'processed')" :size="15" class="spin" /><Search v-else :size="15" />
           {{ scanReqId ? '查询全部' : '查询处理数据' }}
         </button>
@@ -301,13 +304,13 @@ onUnmounted(() => {
     </form>
     <div v-if="error" class="inline-message error" role="alert"><AlertCircle :size="16" />{{ error }}</div>
     <div v-if="notice" class="inline-message" role="status"><Clipboard :size="16" />{{ notice }}</div>
-    <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />手动重批</button><span>也可点击记录旁的「重新批改」，请求当前环境的重批接口。</span></div>
+    <div class="judge-entry"><button class="text-button" @click="openRejudge()"><Settings2 :size="15" />手动重批</button></div>
     <template v-if="lookup">
       <div class="lookup-summary"><span>{{ environmentLabel(queryEnvironment) }}</span><span>question_id：{{ lookup.questionId }}</span><span v-if="lookup.scanReqId">scan_req_id：{{ lookup.scanReqId }}</span><span v-else>未查询 judge_req_resps</span></div>
       <section v-for="table in resultTables" :key="table.name" class="settings-card result-card">
-        <div class="section-title"><div><h2>{{ table.name }}</h2><p>{{ table.rows.length }} 条记录 · 横向滚动查看字段</p></div></div>
-        <div v-if="table.rows.length" class="lookup-table-wrap">
-          <table class="lookup-table">
+        <div class="section-title"><div><h2>{{ table.name }}</h2><p>{{ table.rows.length }} 条记录</p></div></div>
+        <div v-if="table.rows.length" class="data-table-wrap">
+          <table class="data-table lookup-table">
             <thead><tr><th class="row-judge-action">操作</th><th v-for="key in table.columns" :key="key">{{ key }}</th></tr></thead>
             <tbody>
               <tr v-for="({ row, cells }, rowIndex) in table.rows" :key="rowIndex">
@@ -344,30 +347,37 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.judge-entry { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 14px; }.judge-entry > span { font-size: 12px; color: #89909d; }.lookup-table .row-judge-action { position: sticky; left: 0; z-index: 2; background: #fafbfd; min-width: 110px; padding: 10px 12px; box-shadow: 1px 0 #e1e5ed; }.lookup-table th.row-judge-action { z-index: 3; }.row-no-request { font-size: 11px; color: #a0a5af; }
-.question-page { width: 100%; max-width: none; }
-.question-page .settings-card, .question-page .plugin-notice { max-width: none; }
-.lookup-input-card { padding-bottom: 20px; }
-.lookup-input-card .form-actions { flex-wrap: wrap; }
-.lookup-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 5px 0 12px; color: #6d7180; font-size: 13px; }
+.plugin-page.question-page {
+  --answer-canvas: repeating-conic-gradient(var(--bg-subtle) 0% 25%, var(--bg-surface) 0% 50%) 50% / 18px 18px;
+  max-width: 1280px;
+}
+.question-page :deep(.data-table-wrap) { max-height: 64vh; }
+.question-page :deep(.inline-message) { margin-block: 12px; }
+.question-page :deep(.inline-message pre) { min-width: 0; max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; font: 12px/1.7 var(--font-mono); }
+.question-page :deep(.field textarea), .question-page :deep(input[inputmode=numeric]) { font: 12.5px/1.65 var(--font-mono); }
+.question-page :deep(.field textarea) { min-height: 90px; }
+.page-heading h1 { margin-right: auto; }
+.lookup-tabs { margin-bottom: 16px; }
+.judge-entry { margin-block: 12px; }
+.lookup-summary { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 5px 0 12px; color: var(--text-secondary); font: 12px var(--font-mono); overflow-wrap: anywhere; }
 .result-card { overflow: hidden; }
-.lookup-table-wrap { width: 100%; overflow-x: auto; border: 1px solid #e5e6eb; border-radius: 6px; background: #fafafd; }
-.lookup-table { width: max-content; min-width: 100%; border-collapse: collapse; table-layout: auto; }
-.lookup-table th { position: sticky; top: 0; z-index: 1; padding: 10px 12px; color: #5f6475; background: #f2f3f8; border-bottom: 1px solid #dfe1e8; font-size: 13px; font-weight: 600; text-align: left; white-space: nowrap; }
-.lookup-table td { max-width: 360px; padding: 0; border-bottom: 1px solid #e9e9ee; color: #363944; font-size: 13px; vertical-align: top; }
-.lookup-table tr:last-child td { border-bottom: 0; }
-.lookup-table tbody tr:hover td { background: #f5f6fc; }
-.lookup-value { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 360px; padding: 10px 12px; text-align: left; color: inherit; font-size: 13px; line-height: 1.6; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: anywhere; }
+.result-card h2 { font: 600 14px var(--font-mono); }
+.lookup-table { width: max-content; min-width: 100%; }
+.lookup-table th { z-index: 1; font-family: var(--font-mono); }
+.lookup-table td { max-width: 360px; padding: 0; vertical-align: top; }
+.lookup-table .row-judge-action { position: sticky; left: 0; z-index: 2; background: var(--bg-surface); min-width: 110px; padding: 10px 12px; box-shadow: 1px 0 var(--border); }
+.lookup-table th.row-judge-action { z-index: 3; background: var(--bg-subtle); }
+.row-no-request { font-size: 11px; color: var(--text-muted); }
+.lookup-value { display: flex; align-items: center; gap: 6px; width: 100%; max-width: 360px; padding: 10px 12px; text-align: left; line-height: 1.6; overflow-wrap: anywhere; }
 .lookup-value > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.lookup-value.json-value { color: #4d5fae; cursor: pointer; }
-.lookup-value.image-value { color: #346f78; }
-.lookup-value:hover { color: #4758c8; background: #f7f8fe; }
+.json-value { color: var(--indigo); font-family: var(--font-mono); }
+.image-value, .lookup-value:hover { color: var(--accent-hover); }
 .lookup-value.expanded { white-space: pre-wrap; word-break: break-word; }
-.result-empty { padding: 25px 12px; color: #8b8e98; font-size: 13px; }
-.result-empty.standalone { background: #fff; border: 1px solid #e7e7eb; border-radius: 8px; }
-.cell-preview { position: fixed; z-index: 70; width: min(760px, calc(100vw - 32px)); min-width: 320px; min-height: 180px; max-width: calc(100vw - 32px); max-height: min(680px, calc(100vh - 32px)); padding: 14px; overflow: auto; resize: both; background: #fff; border: 1px solid #cfd6e2; border-radius: 9px; box-shadow: 0 18px 48px #18233a38; pointer-events: auto; }
+.result-empty { padding: 25px 12px; text-align: center; color: var(--text-muted); font-size: 13px; }
+.result-empty.standalone { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 12px; }
+.cell-preview { position: fixed; z-index: 70; width: min(760px, calc(100vw - 32px)); min-width: min(320px, calc(100vw - 32px)); min-height: 180px; max-width: calc(100vw - 32px); max-height: min(680px, calc(100vh - 32px)); padding: 14px; overflow: auto; resize: both; background: var(--bg-glass-strong); backdrop-filter: blur(16px); border: 1px solid var(--border-strong); border-radius: 14px; box-shadow: var(--shadow-lg); pointer-events: auto; }
 .cell-preview-expanded { left: 50% !important; top: 50% !important; width: min(1100px, calc(100vw - 32px)) !important; max-height: calc(100vh - 32px); transform: translate(-50%, -50%); }
-.cell-preview-title { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; min-height: 24px; margin-bottom: 7px; color: #50566b; font-size: 12px; font-weight: 600; }
-.cell-preview img { display: block; width: 100%; max-height: min(610px, calc(100vh - 100px)); object-fit: contain; border-radius: 5px; background: #f3f4f7; cursor: zoom-in; }
+.cell-preview-title { display: flex; flex-shrink: 0; align-items: center; justify-content: space-between; gap: 12px; min-height: 24px; margin-bottom: 7px; color: var(--text-secondary); font-size: 12px; font-weight: 600; }
+.cell-preview img { display: block; width: 100%; max-height: min(610px, calc(100vh - 100px)); object-fit: contain; border-radius: 5px; background: var(--bg-subtle); cursor: zoom-in; }
 .cell-preview-expanded img { max-height: calc(100vh - 100px); cursor: zoom-out; }
 </style>

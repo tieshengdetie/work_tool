@@ -15,5 +15,6 @@ onUnmounted(subscribe('workspace.find', () => { void editor.value?.openSearch() 
 </template>
 
 <style scoped>
-.json-plugin-page { display: flex; flex-direction: column; height: 100vh; padding: 12px; min-height: 0; }
+.json-plugin-page { display: flex; flex-direction: column; height: 100vh; max-width: none; padding: 12px; min-height: 0; }
+@media (max-width: 560px) { .json-plugin-page { padding: 6px; } }
 </style>

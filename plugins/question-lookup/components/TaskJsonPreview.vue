@@ -28,7 +28,7 @@ onUnmounted(reset)
 </script>
 
 <template>
-  <section class="task-json" :aria-label="title">
+  <section class="task-json card" :aria-label="title">
     <div class="json-toolbar"><span>{{ title }}</span><button class="text-button" @click="copy"><Check v-if="copied" :size="14" /><Copy v-else :size="14" />{{ copied ? '已复制' : '复制 JSON' }}</button></div>
     <div class="json-content"><JsonTree :value="value" wrap @preview="image" @leave="preview = null" /></div>
     <p v-if="error" class="copy-error" role="alert">{{ error }}</p>
@@ -37,8 +37,8 @@ onUnmounted(reset)
 </template>
 
 <style scoped>
-.task-json { min-width: 0; border: 1px solid #e0e5ee; border-radius: 7px; background: #fff; overflow: hidden; }
-.json-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 14px; background: #f8f9fc; border-bottom: 1px solid #e8ecf3; font-size: 12px; color: #6d7891; }
-.json-content { overflow: auto; max-height: 65vh; padding: 10px 0; user-select: text; }
-.copy-error { padding: 8px 14px; font-size: 12px; color: #b14f48; }
+.task-json { min-width: 0; overflow: hidden; }
+.json-toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 12px; padding: 8px 14px; background: var(--bg-subtle); border-bottom: 1px solid var(--border); font-size: 12px; color: var(--text-secondary); }
+.json-content { overflow: auto; max-height: 65vh; padding-block: 10px; user-select: text; }
+.copy-error { padding: 8px 14px; font-size: 12px; color: var(--rose); }
 </style>

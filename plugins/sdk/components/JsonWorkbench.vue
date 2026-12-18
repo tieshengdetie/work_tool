@@ -273,7 +273,12 @@ onUnmounted(() => {
       <button class="workbench-tool" @click="format(true)"><Minimize2 :size="15" />压缩</button>
       <button class="workbench-tool" :disabled="!text" @click="copy"><Check v-if="copied" :size="15" /><Copy v-else :size="15" />{{ copied ? '已复制' : '复制 JSON' }}</button>
       <button class="workbench-tool" :class="{ 'primary-tool': searchOpen }" :aria-expanded="searchOpen" :title="'查找（' + searchShortcut + '）'" @mousedown.prevent @click="openSearch"><Search :size="15" />查找</button>
+      <div class="segmented editor-mode" role="group" aria-label="编辑视图">
+        <button type="button" :aria-pressed="showTree" :disabled="!valid" @click="compactView = false">折叠编辑</button>
+        <button type="button" :aria-pressed="!showTree" @click="compactView = true">源文本</button>
+      </div>
       <div class="workbench-toolbar-end">
+        <button v-if="showTree && (treeEditor?.canFold || treeEditor?.hasFolds)" class="workbench-tool" @click="treeEditor?.toggleSecondLevel()">{{ treeEditor?.hasFolds ? '全部展开' : '折叠二级' }}</button>
         <button class="workbench-tool" @click="paste"><Clipboard :size="14" />粘贴剪贴板</button>
         <button class="workbench-tool" :disabled="!text" @click="clear"><Trash2 :size="14" />清空</button>
       </div>
@@ -297,11 +302,9 @@ onUnmounted(() => {
     </div>
     <div class="workbench-body">
       <section v-if="showTree" ref="treePane" class="workbench-tree" aria-label="可折叠 JSON 编辑器" tabindex="-1">
-        <header class="pane-heading"><span>JSON 编辑器</span><small>点击行号折叠，直接修改值；字段末尾回车新增字段</small></header>
         <JsonTree ref="treeEditor" :key="treeKey" :value="tree" editable :search-matches="searchOpen ? results.byTarget : undefined" :current-match="currentMatch" @edit="editValue" @add="addField" @rename="renameField" @preview="showPreview" @leave="preview = null" />
       </section>
       <section v-else class="source-pane" aria-label="JSON 源文本编辑">
-        <header class="pane-heading"><span>编辑 JSON</span><small>{{ compactView ? '点击格式化恢复折叠编辑' : '修正格式后自动恢复折叠编辑' }}</small></header>
         <div class="source-editor">
           <div ref="gutter" class="workbench-line-numbers" aria-hidden="true"><span v-for="line in lineCount" :key="line">{{ line }}</span></div>
           <div class="source-field">
@@ -312,23 +315,38 @@ onUnmounted(() => {
       </section>
     </div>
     <p v-if="error" class="workbench-error" role="alert"><AlertCircle :size="14" />{{ error }}</p>
-    <footer class="workbench-footer"><span>{{ showTree ? '点击行号折叠，直接修改字段值' : valid ? '可直接编辑源文本' : 'JSON 格式不正确，请按提示修正' }}</span><span>{{ valid ? '有效 JSON' : text.trim() ? '待修正' : '粘贴 JSON 开始' }} · {{ text.length.toLocaleString() }} 字符 · {{ lineCount.toLocaleString() }} 行</span></footer>
+    <footer class="workbench-footer"><span>{{ valid ? '有效 JSON' : text.trim() ? '待修正' : '粘贴 JSON 开始' }}</span><span>{{ text.length.toLocaleString() }} 字符 · {{ lineCount.toLocaleString() }} 行</span></footer>
     <JsonImagePreview v-if="preview" :key="preview.url" :url="preview.url" :x="preview.x" :y="preview.y" />
   </section>
 </template>
 
 <style scoped>
-.json-workbench { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid #d9dfea; border-radius: 9px; background: #fff; color: #353c4c; }
-.workbench-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 4px; padding: 8px 12px; border-bottom: 1px solid #e8ebf1; }.workbench-tool { display: inline-flex; align-items: center; gap: 5px; padding: 6px 8px; border: 1px solid transparent; border-radius: 5px; font-size: 12px; color: #66718a; }.workbench-tool:hover:not(:disabled) { color: #4055ab; background: #f0f3fc; }.primary-tool { background: #edf2ff; border-color: #dce4fa; color: #4562ae; }.workbench-tool kbd { font-size: 10px; color: #8c99b5; margin-left: 4px; }.workbench-toolbar-end { display: flex; gap: 4px; margin-left: auto; }
-.workbench-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }.workbench-tree, .source-pane { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }.workbench-tree { overflow: auto; padding-bottom: 28px; }.pane-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 31px; padding: 0 12px; border-bottom: 1px solid #edf0f5; background: #fbfcfe; color: #59677e; font-size: 11px; }.pane-heading small { color: #99a4b4; font-size: 10px; }.source-editor { display: flex; flex: 1; min-height: 0; min-width: 0; }.workbench-line-numbers { flex-shrink: 0; width: 48px; padding: 12px 10px 12px 0; overflow: hidden; color: #a0a8b6; background: #fafbfc; border-right: 1px solid #edf0f5; text-align: right; font: 13px/24px Consolas, 'SFMono-Regular', monospace; user-select: none; }.workbench-line-numbers span { display: block; height: 24px; }.workbench-input { flex: 1; min-width: 0; min-height: 0; resize: none; padding: 12px 16px; border: 0; border-radius: 0; outline: 0; box-shadow: none; background: #fff; color: #354359; font: 13px/24px Consolas, 'SFMono-Regular', monospace; tab-size: 2; white-space: pre; }.workbench-input:focus { box-shadow: none; }.workbench-input::placeholder { color: #a2acbc; }
-.workbench-error { display: flex; align-items: flex-start; gap: 7px; flex-shrink: 0; max-height: 100px; overflow: auto; padding: 9px 14px; color: #af5d54; background: #fff5f3; border-top: 1px solid #f0ded9; font-size: 12px; line-height: 1.7; }.workbench-error > svg { margin-top: 3px; }.workbench-footer { display: flex; justify-content: space-between; gap: 10px; padding: 7px 14px; border-top: 1px solid #e9edf3; font-size: 11px; color: #9aa3b3; background: #fcfdff; flex-shrink: 0; }
+.json-workbench { display: flex; flex: 1; min-height: 0; flex-direction: column; overflow: hidden; border: 1px solid var(--border); box-shadow: var(--shadow-xs); border-radius: 12px; background: var(--bg-surface); color: var(--text-primary); }
+.workbench-toolbar { display: flex; align-items: center; flex-wrap: wrap; flex-shrink: 0; gap: 5px; padding: 8px 12px; background: var(--bg-subtle); border-bottom: 1px solid var(--border); }
+.workbench-tool { display: inline-flex; align-items: center; gap: 5px; height: 29px; padding: 0 10px; border: 1px solid transparent; border-radius: 7px; font-size: 12px; color: var(--text-muted); }
+.workbench-tool:hover:not(:disabled) { color: var(--accent-hover); background: var(--accent-soft); }
+.primary-tool { background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-hover); }
+.workbench-tool kbd { font-size: 10px; color: var(--text-muted); margin-left: 3px; height: 17px; }
+.workbench-toolbar-end { display: flex; gap: 4px; margin-left: auto; }
+.workbench-body { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+.workbench-tree, .source-pane { flex: 1; min-width: 0; min-height: 0; overflow: hidden; }
+.workbench-tree { overflow: auto; padding-block: 6px 28px; }
+.source-editor { display: flex; flex: 1; min-height: 0; min-width: 0; }
+.workbench-line-numbers { flex-shrink: 0; width: 66px; padding: 12px 10px 12px 0; overflow: hidden; color: var(--text-muted); background: var(--bg-subtle); border-right: 1px solid var(--border); text-align: right; font: 13px/24px var(--font-mono); user-select: none; }
+.workbench-line-numbers span { display: block; height: 24px; }
+.workbench-input { flex: 1; min-width: 0; min-height: 0; resize: none; padding: 12px 16px; border: 0; border-radius: 0; outline: 0; box-shadow: none; background: var(--bg-surface); color: var(--text-primary); font: 13px/24px var(--font-mono); tab-size: 2; white-space: pre; }
+.workbench-input:focus { box-shadow: none; }
+.workbench-input::placeholder { color: var(--text-faint); }
+.workbench-error { display: flex; align-items: flex-start; gap: 7px; flex-shrink: 0; max-height: 100px; overflow: auto; padding: 9px 14px; color: var(--rose); background: var(--rose-soft); border-top: 1px solid var(--border); font-size: 12px; line-height: 1.7; }
+.workbench-error > svg { margin-top: 3px; }
+.workbench-footer { display: flex; justify-content: space-between; gap: 10px; padding: 7px 14px; border-top: 1px solid var(--border); font: 11.5px var(--font-mono); color: var(--text-muted); background: var(--bg-subtle); flex-shrink: 0; }
 .search-dock {
   display: flex;
   justify-content: flex-end;
   flex-shrink: 0;
-  padding: 4px 8px;
-  background: #fbfcfe;
-  border-bottom: 1px solid #edf0f5;
+  padding: 6px 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
 }
 .search-panel {
   display: flex;
@@ -345,11 +363,11 @@ onUnmounted(() => {
   flex: 1 1 185px;
   min-width: 0;
   padding: 2px;
-  border: 1px solid #d9dfea;
-  border-radius: 5px;
-  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--bg-surface);
 }
-.search-field:focus-within { border-color: #8aa4d6; }
+.search-field:focus-within { border-color: var(--accent); box-shadow: var(--ring); }
 .search-field input {
   flex: 1;
   min-width: 0;
@@ -358,21 +376,22 @@ onUnmounted(() => {
   border: 0;
   box-shadow: none;
   background: transparent;
+  outline: none;
 }
-.search-status { min-width: 48px; text-align: center; color: #66718a; font-variant-numeric: tabular-nums; }
-.search-error { color: #af5d54; }
+.search-status { min-width: 66px; text-align: center; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.search-error { color: var(--rose); }
 .search-actions { display: flex; gap: 2px; }
 .search-panel .icon-button { width: 25px; height: 24px; padding: 2px; }
 .search-panel .whole-word { text-decoration: underline; text-underline-offset: 3px; }
 .source-pane { display: flex; flex-direction: column; }
-.source-pane .pane-heading { flex-shrink: 0; }
+
 .source-field { display: flex; position: relative; flex: 1; min-width: 0; }
 .source-mirror {
   position: absolute;
   inset: 0;
   padding: 12px 16px;
   overflow: hidden;
-  font: 13px/24px Consolas, 'SFMono-Regular', monospace;
+  font: 13px/24px var(--font-mono);
   tab-size: 2;
   white-space: pre;
   pointer-events: none;
@@ -380,6 +399,9 @@ onUnmounted(() => {
 .source-mirror > .json-search-highlights { display: block; transform: translate(var(--source-x, 0px), var(--source-y, 0px)); }
 .source-mirror > .json-search-highlights::after { content: '\200b'; }
 .workbench-input.has-highlights { position: relative; background: transparent; }
-@media (max-width: 850px) { .workbench-body { flex-direction: column; overflow: auto; }.workbench-fold, .workbench-source { flex: 1 0 300px; border-right: 0; border-bottom: 1px solid #e3e8f0; }.workbench-source.source-only { flex-basis: 300px; } }
-@media (max-width: 650px) { .workbench-tool kbd { display: none; }.workbench-toolbar-end { margin-left: 0; } }
+.editor-mode { padding: 2px; border-color: var(--border-strong); }
+.editor-mode button { padding: 3px 9px; font-size: 11.5px; }
+.workbench-toolbar-end { flex-wrap: wrap; }
+.workbench-tool:disabled { color: var(--text-muted); }
+@media (max-width: 650px) { .workbench-tool kbd { display: none; } .workbench-toolbar-end { margin-left: 0; } }
 </style>

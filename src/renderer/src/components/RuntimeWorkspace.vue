@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { ArrowLeft, ExternalLink, MoreHorizontal, Pin, X } from '@lucide/vue'
+import { ArrowLeft, ExternalLink, Maximize, Minus, MoreHorizontal, Pin, X } from '@lucide/vue'
+import PluginIcon from './PluginIcon.vue'
+import { theme } from '../theme'
 import { desktop } from '../api'
 import { reason, type Initialization } from '../extensions'
 
@@ -39,6 +41,7 @@ function close() {
   void action('destroy-clean')
 }
 function notify(event: string, payload?: unknown) { port?.postMessage({ event, payload }) }
+watch(theme, value => notify('app:theme', value))
 function connect(event: MessageEvent) {
   if (!runtime.value || !frame.value?.contentWindow || event.source !== frame.value.contentWindow || event.origin !== 'null') return
   if (event.data?.type === 'worktool:escape') {
@@ -79,7 +82,7 @@ function connect(event: MessageEvent) {
     try { legacyEnvironment = localStorage.getItem('worktool.question-lookup.environment') ?? undefined }
     catch { /* WebView storage may be disabled */ }
   }
-  frame.value.contentWindow.postMessage({ type: 'worktool:connect', version: 1, activation: { feature: runtime.value.feature, input: runtime.value.input, legacyEnvironment } }, '*', [channel.port2])
+  frame.value.contentWindow.postMessage({ type: 'worktool:connect', version: 1, theme: theme.value, activation: { feature: runtime.value.feature, input: runtime.value.input, legacyEnvironment } }, '*', [channel.port2])
   runtime.value.input = null
 }
 function dispatch(data: { operation: string; args?: Record<string, unknown>; bytes?: unknown }): Promise<unknown> {
@@ -187,28 +190,28 @@ onUnmounted(() => {
     <header v-if="!screenshot" class="runtime-bar">
       <button class="icon-button" title="返回启动器" aria-label="返回启动器" :disabled="!runtime" @click="action('back')"><ArrowLeft :size="18" /></button>
       <div class="runtime-title" :title="runtime?.detached ? '双击最大化或还原' : '双击分离并最大化'" @dblclick="action('toggle-maximize')">
-        <img v-if="runtime" :src="runtime.iconUrl" width="29" height="29" alt="" draggable="false" />
+        <PluginIcon v-if="runtime" :id="runtime.manifest.id" :src="runtime.iconUrl" :size="24" />
         <strong>{{ runtime?.manifest.name ?? 'WorkTool' }}</strong>
-        <span v-if="feature?.name && feature.name !== runtime?.manifest.name" class="wt-label">{{ feature.name }}</span>
+        <span v-if="feature?.name && feature.name !== runtime?.manifest.name" class="badge">{{ feature.name }}</span>
       </div>
       <div class="runtime-actions">
-        <button v-if="!runtime?.detached" class="button secondary" :disabled="!runtime || changingWindow" @click="action('detach')"><ExternalLink :size="15" />分离窗口</button>
-        <button v-else class="icon-button" :class="{ 'is-pinned': runtime.pinned }" :aria-pressed="runtime.pinned" aria-label="窗口置顶" title="窗口置顶" @click="action('pin')"><Pin :size="18" /></button>
+        <button v-if="!runtime?.detached" class="button secondary sm" :disabled="!runtime || changingWindow" @click="action('detach')"><ExternalLink :size="15" />分离窗口</button>
+        <button v-else class="icon-button" :class="{ active: runtime.pinned }" :aria-pressed="runtime.pinned" aria-label="窗口置顶" title="窗口置顶" @click="action('pin')"><Pin :size="18" /></button>
         <button class="icon-button" aria-label="运行菜单" :aria-expanded="menu" @click="menu = !menu"><MoreHorizontal :size="20" /></button>
         <button v-if="!runtime?.detached" class="icon-button" aria-label="关闭工作区" title="关闭工作区" @click="close"><X :size="18" /></button>
       </div>
-      <div v-if="menu" class="launch-menu runtime-menu">
-        <button v-if="runtime?.detached" @click="action('toggle-maximize')">最大化／还原</button>
-        <button @click="action('minimize')">最小化</button>
-        <button @click="close">停止运行</button>
+      <div v-if="menu" class="context-menu runtime-menu">
+        <button v-if="runtime?.detached" @click="action('toggle-maximize')"><Maximize :size="14" />最大化／还原</button>
+        <button @click="action('minimize')"><Minus :size="14" />最小化</button>
+        <button class="danger" @click="close"><X :size="14" />停止运行</button>
       </div>
     </header>
     <p v-if="error" class="workspace-status status-error" role="alert">{{ error }}</p>
     <p v-else-if="loading && !screenshot" class="workspace-status" role="status">正在启动插件…</p>
-    <div v-if="confirmClose" class="wt-dialog-backdrop" @click.self="confirmClose = false">
-      <section class="wt-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">
+    <div v-if="confirmClose" class="modal-backdrop" @click.self="confirmClose = false">
+      <section class="modal-box wt-dialog" role="alertdialog" aria-modal="true" aria-labelledby="close-title">
         <h2 id="close-title">关闭工作区？</h2><p>本次未保存的内容将丢弃。</p>
-        <div class="tag-row"><button class="button secondary" @click="confirmClose = false">继续编辑</button><button class="button primary" @click="action('destroy-confirmed')">关闭工作区</button></div>
+        <div class="tag-row"><button class="button secondary" @click="confirmClose = false">继续编辑</button><button class="button danger-solid" @click="action('destroy-confirmed')">关闭工作区</button></div>
       </section>
     </div>
     <iframe v-if="runtime" ref="frame" :src="runtime.url" sandbox="allow-scripts" referrerpolicy="no-referrer" allow="clipboard-read 'none'; clipboard-write 'none'; camera 'none'; microphone 'none'; geolocation 'none'" :title="runtime.manifest.name" />

@@ -54,6 +54,22 @@ function setInitialCursor(position: [number, number] | null | undefined) {
   if (!pointerMoved) cursor.value = position ? { x: position[0], y: position[1] } : undefined
 }
 function focusEditor() { (editor.value ?? root.value)?.focus({ preventScroll: true }) }
+function pngDataUrl(bytes: ArrayBuffer): string {
+  const data = new Uint8Array(bytes)
+  let binary = ''
+  for (let offset = 0; offset < data.length; offset += 0x8000) {
+    binary += String.fromCharCode(...data.subarray(offset, Math.min(offset + 0x8000, data.length)))
+  }
+  return `data:image/png;base64,${btoa(binary)}`
+}
+async function decodeFrame(bytes: ArrayBuffer): Promise<void> {
+  const current = image.value
+  try { await current?.decode() } catch { /* Some WebKit sandboxes reject blob:null without firing a useful error. */ }
+  if (current && current.naturalWidth > 0 && current.naturalHeight > 0) return
+  url.value = pngDataUrl(bytes)
+  await nextTick()
+  await image.value?.decode()
+}
 const stopCursor = subscribe<[number, number] | null>('screenshot:cursor', setInitialCursor)
 const stopLock = subscribe<boolean>('screenshot:selection-lock', locked => { otherSelected.value = locked })
 const stopFocus = subscribe('screenshot:focus', focusEditor)
@@ -72,7 +88,7 @@ onMounted(async () => {
     if (!alive) return
     url.value = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }))
     await nextTick()
-    await image.value?.decode()
+    await decodeFrame(bytes)
     if (!alive) return
     const current = image.value
     if (!current || (info.value.mode === 'capture' &&
@@ -95,9 +111,9 @@ onUnmounted(() => {
   stopFocus()
   stopEscape()
   observer?.disconnect()
-  if (url.value) URL.revokeObjectURL(url.value)
+  if (url.value.startsWith('blob:')) URL.revokeObjectURL(url.value)
 })
-window.addEventListener('pagehide', () => { if (url.value) URL.revokeObjectURL(url.value) }, { once: true })
+window.addEventListener('pagehide', () => { if (url.value.startsWith('blob:')) URL.revokeObjectURL(url.value) }, { once: true })
 
 watchEffect(onCleanup => {
   if (!canvas.value) return
@@ -375,21 +391,23 @@ async function drag(event: PointerEvent) {
     <textarea v-if="text" ref="editor" v-model="text.value" class="capture-text" aria-label="截图文字"
       :style="textStyle" maxlength="500" @blur="editText(true)" @pointerdown.stop />
     <div v-if="visibleSelection && !gesture && !text" ref="toolbar" class="capture-toolbar"
-      :style="toolbarStyle" aria-label="截图工具" @contextmenu.stop.prevent>
-      <div class="capture-tools">
-        <button type="button" title="移动选区" aria-label="移动选区" :aria-pressed="!tool" :disabled="busy" @click="tool = undefined"><Move :size="17" /></button>
-        <button v-for="item in tools" :key="item.id" type="button" :title="item.label" :aria-label="item.label"
-          :aria-pressed="tool === item.id" :disabled="busy" @click="tool = tool === item.id ? undefined : item.id"><component :is="item.icon" :size="17" /></button>
-        <span class="capture-separator" />
-        <button type="button" title="撤销" aria-label="撤销" :disabled="busy || !history.items.length" @click="history.undo()"><Undo2 :size="17" /></button>
-        <button type="button" title="重做" aria-label="重做" :disabled="busy || !history.redoItems.length" @click="history.redo()"><Redo2 :size="17" /></button>
+      :style="toolbarStyle" role="group" aria-label="截图工具" @contextmenu.stop.prevent>
+      <div class="capture-main">
+        <div class="capture-tools" role="group" aria-label="标注工具">
+          <button type="button" title="移动选区" aria-label="移动选区" :aria-pressed="!tool" :disabled="busy" @click="tool = undefined"><Move :size="17" /></button>
+          <button v-for="item in tools" :key="item.id" type="button" :title="item.label" :aria-label="item.label"
+            :aria-pressed="tool === item.id" :disabled="busy" @click="tool = tool === item.id ? undefined : item.id"><component :is="item.icon" :size="17" /></button>
+          <span class="capture-separator" />
+          <button type="button" title="撤销" aria-label="撤销" :disabled="busy || !history.items.length" @click="history.undo()"><Undo2 :size="17" /></button>
+          <button type="button" title="重做" aria-label="重做" :disabled="busy || !history.redoItems.length" @click="history.redo()"><Redo2 :size="17" /></button>
+        </div>
+        <div class="capture-output">
+          <button type="button" title="保存为 PNG" :disabled="busy" @click="submit('save')"><Download :size="16" />保存</button>
+          <button type="button" title="置顶截图" :disabled="busy" @click="submit('pin')"><Pin :size="16" />置顶</button>
+          <button class="capture-primary" type="button" title="复制到剪贴板（Enter）" :disabled="busy" @click="submit('copy')"><Check :size="16" />完成</button>
+        </div>
       </div>
-      <div class="capture-output">
-        <button type="button" title="保存为 PNG" :disabled="busy" @click="submit('save')"><Download :size="16" />保存</button>
-        <button type="button" title="置顶截图" :disabled="busy" @click="submit('pin')"><Pin :size="16" />置顶</button>
-        <button class="capture-primary" type="button" title="复制到剪贴板（Enter）" :disabled="busy" @click="submit('copy')"><Check :size="16" />完成</button>
-      </div>
-      <div v-if="tool && tool !== 'cover'" class="capture-options">
+      <div v-if="tool && tool !== 'cover'" class="capture-options" role="group" aria-label="标注样式">
         <button v-for="swatch in colors" :key="swatch" type="button" class="capture-swatch"
           :style="{ '--swatch': swatch }" :title="swatch" :aria-label="'标注颜色 ' + swatch"
           :aria-pressed="color === swatch" :disabled="busy" @click="color = swatch" />

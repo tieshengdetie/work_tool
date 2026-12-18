@@ -15,7 +15,8 @@ const emit = defineEmits<{ copy: [id: string]; queryQuestion: [id: string]; chan
 const emptyPage = { index: 1, url: '', correctUrl: '', ocrUrl: '', mergedUrl: '', width: 0, height: 0 }
 const page = computed(() => props.pages?.[props.pageIndex] ?? emptyPage)
 const pageCount = computed(() => props.pages?.length ?? 0)
-const kind = ref<AnswerImageKind | 'single-question'>(defaultImageKind(page.value))
+type ViewerMode = AnswerImageKind | 'raw' | 'single-question'
+const kind = ref<ViewerMode>(defaultImageKind(page.value))
 const singleMode = computed(() => kind.value === 'single-question')
 const singleVisited = ref(false)
 const showSingleInput = ref(true)
@@ -44,7 +45,7 @@ const activeJudgements = computed(() => judgeBlanks.value.filter(blank => blank.
 const detailBlanks = computed(() => judgeBlanks.value.filter(blank => !onlyErrors.value || blank.status !== 'true'))
 const counts = computed(() => ({ correct: judgeBlanks.value.filter(b => b.status === 'true').length, wrong: judgeBlanks.value.filter(b => b.status === 'false').length, partial: judgeBlanks.value.filter(b => b.status === 'partial').length }))
 const unmapped = computed(() => judgeBlanks.value.filter(blank => !blank.rects.length || (blank.page === null ? pageCount.value !== 1 : !props.pages?.some(page => page.index === blank.page))).length)
-function selectMode(nextKind: AnswerImageKind | 'single-question'): void {
+function selectMode(nextKind: ViewerMode): void {
   if (nextKind === 'rejudge') showRejudgeInput.value = kind.value === 'rejudge' ? !showRejudgeInput.value : true
   if (nextKind === 'single-question') { singleVisited.value = true; showSingleInput.value = singleMode.value ? !showSingleInput.value : true }
   kind.value = nextKind
@@ -99,12 +100,17 @@ const stage = ref<HTMLElement>()
 const detailList = ref<HTMLElement>()
 const stageWidth = ref(800)
 let observer: ResizeObserver | undefined
-const modes: { id: AnswerImageKind; name: string }[] = [
+const modes: { id: AnswerImageKind | 'raw'; name: string }[] = [
+  { id: 'raw', name: '原图' },
   { id: 'merged', name: '批改结果图' }, { id: 'ocr', name: 'OCR 图片' },
   { id: 'questions', name: '题目框图' },
   { id: 'rejudge', name: '重批渲染' },
 ]
-const source = computed(() => kind.value === 'single-question' ? '' : imageFor(page.value, kind.value))
+const source = computed(() => {
+  if (kind.value === 'single-question') return ''
+  if (kind.value === 'raw') return page.value.url
+  return imageFor(page.value, kind.value)
+})
 const activeBoxes = computed(() => props.boxes.filter(box => box.page === page.value.index))
 const activeAnswerBoxes = computed(() => props.answerBoxes.filter(box => box.page === page.value.index))
 function overlapsQuestion(box: AnswerBox): boolean {
@@ -168,9 +174,9 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
 </script>
 
 <template>
-  <section class="answer-viewer" :class="{ 'is-fullscreen': fullscreen, 'is-rejudge': rejudgeMode }" aria-label="学生图片查看器">
+  <section class="answer-viewer card" :class="{ 'is-fullscreen': fullscreen, 'is-rejudge': rejudgeMode }" aria-label="学生图片查看器">
     <div class="viewer-toolbar">
-      <div class="image-modes" role="group" aria-label="图片类型">
+      <div class="segmented image-modes" role="group" aria-label="图片类型">
         <button v-for="mode in modes" :key="mode.id" :class="{ active: kind === mode.id }" :aria-pressed="kind === mode.id" :aria-expanded="mode.id === 'rejudge' ? rejudgeMode && showRejudgeInput : undefined" :aria-controls="mode.id === 'rejudge' ? rejudgePanelId : undefined" :title="mode.id === 'rejudge' ? (rejudgeMode && showRejudgeInput ? '收起 JSON 输入区' : '展开 JSON 输入区') : undefined" @click="selectMode(mode.id)">{{ mode.name }}<ChevronDown v-if="mode.id === 'rejudge'" class="rejudge-toggle-chevron" :class="{ expanded: rejudgeMode && showRejudgeInput }" :size="12" aria-hidden="true" /></button>
         <button :class="{ active: singleMode }" :aria-pressed="singleMode" :aria-expanded="singleMode && showSingleInput" :title="singleMode && showSingleInput ? '收起单题 JSON 输入区' : '展开单题 JSON 输入区'" @click="selectMode('single-question')">单题 OCR 与题框<ChevronDown class="rejudge-toggle-chevron" :class="{ expanded: singleMode && showSingleInput }" :size="12" aria-hidden="true" /></button>
       </div>
@@ -178,28 +184,35 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
         <button class="icon-button" aria-label="缩小图片" :disabled="zoom <= 0.25" @click="changeZoom(-0.25)"><Minus :size="16" /></button>
         <span class="zoom-label">{{ Math.round(zoom * 100) }}%</span>
         <button class="icon-button" aria-label="放大图片" :disabled="zoom >= 4" @click="changeZoom(0.25)"><Plus :size="16" /></button>
-        <button class="viewer-text-button" @click="zoom = 1">适合宽度</button>
+        <button class="button sm ghost" @click="zoom = 1">适合宽度</button>
         <button class="icon-button" :aria-label="fullscreen ? '退出大图' : '全屏看图'" :title="fullscreen ? '退出大图' : '全屏看图'" @click="fullscreen = !fullscreen"><Maximize2 :size="16" /></button>
       </div>
     </div>
     <section v-if="rejudgeMode" v-show="showRejudgeInput" :id="rejudgePanelId" class="rejudge-input" aria-label="重批 JSON 渲染">
-      <div class="rejudge-heading"><div><h3>重批渲染</h3><p>粘贴重批接口响应 JSON，将结果绘制到当前学生的作答原图。</p></div><button class="text-button" @click="pasteResponse"><Clipboard :size="14" />粘贴剪贴板</button></div>
+      <div class="rejudge-heading"><div><h3>重批渲染</h3></div><button class="text-button" @click="pasteResponse"><Clipboard :size="14" />粘贴剪贴板</button></div>
       <label class="field"><span class="sr-only">重批响应 JSON</span><textarea v-model="responseText" rows="4" spellcheck="false" aria-label="重批响应 JSON" placeholder="粘贴完整重批响应 JSON，或其包含 judges / judge 的 data 对象" /></label>
-      <div class="rejudge-actions"><button class="button primary" :disabled="!responseText.trim()" @click="renderResponse"><Play :size="14" />渲染到当前原图</button><button class="button secondary" :disabled="!responseText && !judgeResult" @click="clearResponse">清空渲染</button><label v-if="judgeResult && judgeResult.students.length > 1">结果中的学生 <select v-model.number="studentIndex" @change="selectedBlank = ''; expandedDetail = ''"><option v-for="student in judgeResult.students" :key="student.index" :value="student.index">第 {{ student.index + 1 }} 位</option></select></label><span v-if="judgeResult">共 {{ judgeBlanks.length }} 空</span></div>
+      <div class="rejudge-actions"><button class="button primary" :disabled="!responseText.trim()" @click="renderResponse"><Play :size="14" />渲染到当前原图</button><button class="button secondary" :disabled="!responseText && !judgeResult" @click="clearResponse">清空渲染</button><label class="field" v-if="judgeResult && judgeResult.students.length > 1">结果中的学生 <select v-model.number="studentIndex" @change="selectedBlank = ''; expandedDetail = ''"><option v-for="student in judgeResult.students" :key="student.index" :value="student.index">第 {{ student.index + 1 }} 位</option></select></label><span v-if="judgeResult">共 {{ judgeBlanks.length }} 空</span></div>
       <p v-if="renderError" class="rejudge-error" role="alert">{{ renderError }}</p>
       <p v-if="renderNotice" class="rejudge-notice" role="status">{{ renderNotice }}</p>
       <p v-if="unmapped" class="rejudge-error">{{ unmapped }} 空缺少有效坐标或对应页码，未在原图上显示。</p>
       <p v-if="judgeResult && !judgeBlanks.length" class="rejudge-notice">当前响应没有 correctPerProcess 逐空批改结果。</p>
     </section>
     <div v-if="boxMode" class="box-toolbar">
-      <div class="box-options"><label><input v-model="showBoxes" type="checkbox" /><i class="box-swatch question-swatch" />显示题框与题目编号</label><label><input v-model="showAnswerBoxes" type="checkbox" /><i class="box-swatch answer-swatch" />显示答题框</label><label v-if="rejudgeMode && judgeBlanks.length"><input v-model="showJudgements" type="checkbox" />显示本次批改</label></div><span>本页 {{ activeBoxes.length }} 个题框 · {{ activeAnswerBoxes.length }} 个答题框</span>
+      <div class="box-options">
+        <label><input v-model="showBoxes" type="checkbox" /><i class="box-swatch question-swatch" />显示题框与题目编号</label>
+        <label><input v-model="showAnswerBoxes" type="checkbox" /><i class="box-swatch answer-swatch" />显示答题框</label>
+      </div>
+      <span>本页 {{ activeBoxes.length }} 个题框 · {{ activeAnswerBoxes.length }} 个答题框</span>
+    </div>
+    <div v-if="rejudgeMode && judgeBlanks.length" class="box-toolbar">
+      <label><input v-model="showJudgements" type="checkbox" />显示本次批改</label>
     </div>
     <SingleQuestionRenderer v-if="singleVisited" v-show="singleMode" :zoom="zoom" :show-input="showSingleInput" @zoom="zoom = $event" />
     <div v-show="!singleMode" class="viewer-body" :class="{ 'with-judgements': rejudgeMode && judgeBlanks.length }">
     <div class="image-stage-shell">
     <div ref="stage" class="image-stage">
-      <div v-if="!source" class="viewer-message"><Scan :size="28" /><p>{{ pageCount ? '本页暂无此类图片，可手动载入完整图片响应补充。' : '选择“单题 OCR 与题框”直接粘贴 JSON，或手动载入图片后查看。' }}</p></div>
-      <div v-else-if="failed" class="viewer-message error" role="alert"><AlertCircle :size="28" /><p>图片加载失败，请检查网络或重新查询获取最新地址。</p><button class="viewer-text-button" @click="failed = false">重试加载</button></div>
+      <div v-if="!source" class="viewer-message"><Scan :size="28" /><p>{{ pageCount ? '本页暂无此类图片。' : '尚未载入图片，可手动载入或使用单题 OCR。' }}</p></div>
+      <div v-else-if="failed" class="viewer-message error" role="alert"><AlertCircle :size="28" /><p>图片加载失败，请检查网络或重新查询获取最新地址。</p><button class="button sm ghost" @click="failed = false">重试加载</button></div>
       <template v-else>
         <div v-if="!loaded" class="viewer-message loading"><LoaderCircle :size="24" class="spin" /><p>正在加载图片…</p></div>
         <div class="answer-sheet" :class="{ pending: !loaded }" :style="{ width: `${imageWidth}px`, '--judge-symbol-width': `${imageWidth * 0.03}px` }">
@@ -230,7 +243,7 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
     </template>
     </div>
     <aside v-if="rejudgeMode && judgeBlanks.length" class="judgement-details" aria-label="本次逐空批改详情">
-      <header><strong>本次批改</strong><div class="judge-detail-controls"><button class="judge-detail-toggle" :aria-pressed="Boolean(showDetails || expandedDetail)" @click="toggleDetails">{{ showDetails || expandedDetail ? '隐藏答案与错因' : '显示答案与错因' }}</button><label><input v-model="onlyErrors" type="checkbox" />只看错 / 半对</label></div></header>
+      <header><strong>本次批改</strong><div class="judge-detail-controls"><button class="button sm ghost judge-detail-toggle" :aria-pressed="Boolean(showDetails || expandedDetail)" @click="toggleDetails">{{ showDetails || expandedDetail ? '隐藏答案与错因' : '显示答案与错因' }}</button><label><input v-model="onlyErrors" type="checkbox" />只看错 / 半对</label></div></header>
       <p class="judge-counts"><span class="judge-true"><JudgeMarkSymbol status="true" /> {{ counts.correct }}</span><span class="judge-false"><JudgeMarkSymbol status="false" /> {{ counts.wrong }}</span><span class="judge-partial"><JudgeMarkSymbol status="partial" /> {{ counts.partial }} 半对</span></p>
       <div ref="detailList" class="judge-detail-list">
         <button v-for="blank in detailBlanks" :key="blank.id" class="judge-detail" :data-detail-id="blank.id" :class="{ selected: selectedBlank === blank.id }" @click="focusBlank(blank)">
@@ -240,17 +253,24 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
       </div>
     </aside>
     </div>
-    <footer v-show="!singleMode" class="viewer-footer"><span><template v-if="pageCount">第 {{ page.index }} 面</template><template v-else>尚未载入整卷图片</template><span v-if="dimensions.width"> · {{ dimensions.width }} × {{ dimensions.height }}</span></span><span>双击图片放大 / 还原<span v-if="fullscreen"> · Esc 退出大图</span></span></footer>
+    <footer v-show="!singleMode" class="viewer-footer"><span><template v-if="pageCount">第 {{ page.index }} 面</template><template v-else>尚未载入整卷图片</template><span v-if="dimensions.width"> · {{ dimensions.width }} × {{ dimensions.height }}</span></span><span v-if="fullscreen"><kbd>Esc</kbd> 退出大图</span></footer>
   </section>
 </template>
 
 <style scoped>
-.answer-viewer { overflow: hidden; border: 1px solid #dcdfe5; border-radius: 7px; background: #fff; }
-.rejudge-input { padding: 16px; border-bottom: 1px solid #dce1e9; background: #f8faff; }
-.rejudge-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }.rejudge-heading h3 { font-size: 14px; color: #3d4f78; }.rejudge-heading p { margin-top: 6px; color: #7c8597; font-size: 12px; line-height: 1.6; }
-.rejudge-input textarea { font: 12px/1.7 Consolas, 'Microsoft YaHei', monospace; min-height: 90px; max-height: 240px; }.rejudge-input .field { margin: 0; }
-.rejudge-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }.rejudge-actions label { display: flex; align-items: center; gap: 6px; font-size: 12px; color: #6d788d; }.rejudge-actions select { width: auto; }.rejudge-actions > span { color: #788498; font-size: 12px; }
-.rejudge-error, .rejudge-notice { margin-top: 9px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }.rejudge-error { color: #b34a45; }.rejudge-notice { color: #64758f; }
+.answer-viewer { overflow: hidden; }
+.rejudge-input { padding: 16px; border-bottom: 1px solid var(--border); background: var(--bg-subtle); }
+.rejudge-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 10px; }
+.rejudge-heading h3 { font-size: 14px; color: var(--text-primary); }
+.rejudge-input textarea { font: 12px/1.7 var(--font-mono); min-height: 90px; max-height: 240px; }
+.rejudge-input .field { margin: 0; }
+.rejudge-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 10px; }
+.rejudge-actions label { flex-direction: row; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-secondary); }
+.rejudge-actions select { width: auto; }
+.rejudge-actions > span { color: var(--text-muted); font-size: 12px; }
+.rejudge-error, .rejudge-notice { margin-top: 9px; font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
+.rejudge-error { color: var(--rose); }
+.rejudge-notice { color: var(--text-muted); }
 .is-fullscreen .rejudge-input { max-height: 35vh; overflow: auto; flex-shrink: 0; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .viewer-body { display: flex; min-height: 0; }
@@ -259,79 +279,87 @@ onBeforeUnmount(() => { observer?.disconnect(); window.removeEventListener('keyd
 .judgement-overlay { z-index: 3; }
 .judge-mark { position: absolute; padding: 0; border: 1px dashed currentColor; background: transparent; pointer-events: auto; min-height: 2px; }
 .answer-viewer.is-rejudge .judge-mark { color: #269b62; border-color: #269b62; }
-.judge-mark > .judge-symbol { position: absolute; left: calc(100% + var(--judge-symbol-width) * 0.1); top: 50%; transform: translateY(-50%); width: var(--judge-symbol-width); height: auto; aspect-ratio: 3 / 2; color: #c8322b; pointer-events: none; }
+.judge-mark > .judge-symbol { position: absolute; left: calc(100% + var(--judge-symbol-width) * 0.1); top: 50%; transform: translateY(-50%); width: var(--judge-symbol-width); height: auto; aspect-ratio: 3 / 2; color: var(--rose); pointer-events: none; }
 .judge-mark.selected { border: 2px dashed currentColor; background: #f2c14b22; outline: 3px solid #f2c14b70; }
-.judge-annotation { position: absolute; z-index: 5; width: min(320px, calc(100% - 16px)); border: 1px solid #dbafa9; border-left: 3px solid #c8322b; border-radius: 5px; background: #fffdfa; color: #5a3d36; box-shadow: 0 4px 16px #47271c24; pointer-events: auto; font-size: 12px; }
-.judge-annotation header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid #f0dfd7; color: #b53029; }
-.judge-annotation header strong { font-size: 12px; }.judge-annotation .icon-button { width: 24px; height: 24px; }
+.judge-annotation { position: absolute; z-index: 5; width: min(320px, calc(100% - 16px)); border: 1px solid var(--border-strong); border-left: 3px solid var(--rose); border-radius: 9px; background: var(--bg-surface); color: var(--text-primary); box-shadow: var(--shadow-md); pointer-events: auto; font-size: 12px; }
+.judge-annotation header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 10px; border-bottom: 1px solid var(--border); color: var(--rose); }
+.judge-annotation header strong { font-size: 12px; }
+.judge-annotation .icon-button { width: 24px; height: 24px; }
 .annotation-content { max-height: 150px; overflow: auto; padding: 9px 12px; }
 .annotation-content p { display: flex; flex-direction: column; gap: 3px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
-.annotation-content p + p { margin-top: 8px; }.annotation-content b { color: #a55145; font-size: 11px; font-weight: 500; }
-.judge-true { color: #16804c; }.judge-false { color: #c33d39; }.judge-partial { color: #a76b10; }.judge-unknown { color: #737b8b; }
-.judgement-details { width: 280px; flex-shrink: 0; border-left: 1px solid #dce1e9; display: flex; flex-direction: column; max-height: 70vh; background: #fbfcfe; }
+.annotation-content p + p { margin-top: 8px; }
+.annotation-content b { color: var(--rose); font-size: 11px; font-weight: 500; }
+.judge-true { color: var(--emerald); }
+.judge-false { color: var(--rose); }
+.judge-partial { color: var(--amber); }
+.judge-unknown { color: var(--text-muted); }
+.judgement-details { width: 280px; flex-shrink: 0; border-left: 1px solid var(--border); display: flex; flex-direction: column; max-height: 70vh; background: var(--bg-surface); }
 .is-fullscreen .judgement-details { max-height: none; }
-.judgement-details header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 14px 12px 8px; font-size: 13px; }
+.judgement-details header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 14px 12px 8px; font-size: 13px; }
 .judgement-details header > strong { flex-shrink: 0; white-space: nowrap; }
 .judge-detail-controls { display: flex; align-items: center; gap: 6px; }
 .judge-detail-controls label { white-space: nowrap; }
-.judge-detail-toggle { padding: 4px 6px; border: 1px solid #d5ddef; border-radius: 4px; background: #fff; color: #34529b; font-size: 11px; line-height: 1.5; white-space: nowrap; }
-.judge-detail-toggle:hover, .judge-detail-toggle[aria-pressed="true"] { background: #eef2fc; border-color: #a9b9dd; }
-.judgement-details label { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #6b7380; }
+.judgement-details label { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--text-secondary); }
 .judge-counts { display: flex; gap: 16px; padding: 4px 12px 12px; font-size: 12px; }
 .judge-detail-list { overflow: auto; min-height: 0; padding: 0 8px 12px; }
-.judge-detail { display: block; text-align: left; width: 100%; border: 1px solid #e0e5ed; background: #fff; border-radius: 5px; padding: 10px; margin-bottom: 7px; overflow-wrap: anywhere; }
-.judge-detail.selected { border-color: #526baf; box-shadow: inset 3px 0 #526baf; background: #f2f5fd; }
-.judge-detail strong, .judge-detail small { display: block; font-size: 12px; }.judge-detail small { color: #89909d; margin-top: 5px; }
-.judge-detail-fields, .judge-detail-fields > span { display: block; font-size: 12px; line-height: 1.7; margin-top: 7px; color: #535d6e; white-space: pre-wrap; }.judge-detail-fields b { font-weight: 500; color: #96604c; }
-.judge-empty { padding: 15px; color: #89909d; font-size: 12px; }
-@media(max-width: 900px) { .viewer-body.with-judgements { flex-direction: column; }.judgement-details { width: 100%; max-height: 260px; border-left: 0; border-top: 1px solid #dce1e9; }.is-fullscreen .judgement-details { max-height: 220px; } }
-.answer-viewer.is-fullscreen { position: fixed; inset: 12px; z-index: 90; display: flex; flex-direction: column; box-shadow: 0 0 0 20px #e9ebf1; }
-.viewer-toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 56px; padding: 10px 14px; border-bottom: 1px solid #e4e5e9; }
-.image-modes, .viewer-actions { display: flex; align-items: center; gap: 4px; }
-.image-modes { flex-wrap: wrap; }
-.image-modes button { padding: 7px 11px; border: 1px solid transparent; border-radius: 4px; color: #5d6472; font-size: 14px; }
-.image-modes button:hover:not(:disabled) { background: #f1f3f8; }
-.image-modes button.active { color: #34529b; border-color: #d5ddef; background: #eef2fc; }
-.rejudge-toggle-chevron { display: inline-block; margin-left: 5px; vertical-align: middle; }.rejudge-toggle-chevron.expanded { transform: rotate(180deg); }
-.image-modes button:disabled { color: #b1b4bd; }
+.judge-detail { display: block; text-align: left; width: 100%; border: 1px solid var(--border); background: var(--bg-surface); border-radius: 9px; padding: 10px; margin-bottom: 7px; overflow-wrap: anywhere; }
+.judge-detail.selected { border-color: var(--accent); box-shadow: inset 3px 0 var(--accent); background: var(--accent-soft); }
+.judge-detail strong, .judge-detail small { display: block; font-size: 12px; }
+.judge-detail small { color: var(--text-muted); margin-top: 5px; }
+.judge-detail-fields, .judge-detail-fields > span { display: block; font-size: 12px; line-height: 1.7; margin-top: 7px; color: var(--text-secondary); white-space: pre-wrap; }
+.judge-detail-fields b { font-weight: 500; color: var(--text-secondary); }
+.judge-empty { padding: 15px; color: var(--text-muted); font-size: 12px; }
+@media(max-width: 900px) { .viewer-body.with-judgements { flex-direction: column; }
+.judgement-details { width: 100%; max-height: 260px; border-left: 0; border-top: 1px solid var(--border); }
+.is-fullscreen .judgement-details { max-height: 220px; } }
+.answer-viewer.is-fullscreen { position: fixed; inset: 12px; z-index: 90; display: flex; flex-direction: column; box-shadow: 0 0 0 20px var(--bg-muted); }
+.viewer-toolbar { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 56px; padding: 10px 14px; border-bottom: 1px solid var(--border); }
+.rejudge-toggle-chevron { display: inline-block; margin-left: 5px; vertical-align: middle; }
+.rejudge-toggle-chevron.expanded { transform: rotate(180deg); }
 .viewer-actions { margin-left: auto; }
-.viewer-text-button { font-size: 13px; color: #52628a; padding: 6px 9px; border-radius: 4px; }
-.viewer-text-button:hover { background: #edf0f7; }
-.zoom-label { width: 40px; text-align: center; font: 12px Consolas, monospace; color: #757c8a; }
+.zoom-label { width: 40px; text-align: center; font: 12px var(--font-mono); color: var(--text-muted); }
 .image-stage-shell { position: relative; min-height: 0; }
-.image-stage { position: relative; height: 70vh; min-height: 440px; max-height: 1000px; overflow: auto; padding: 32px; background: #e9ebef; scrollbar-width: thin; }
+.image-stage { position: relative; height: 70vh; min-height: 360px; max-height: 1000px; overflow: auto; padding: 32px; background: var(--answer-canvas); scrollbar-width: thin; }
 .is-fullscreen .image-stage-shell { flex: 1; }
 .is-fullscreen .image-stage { height: 100%; min-height: 0; max-height: none; }
-.page-arrow { position: absolute; top: 50%; z-index: 3; display: grid; place-items: center; width: 36px; height: 52px; padding: 0; border: 1px solid #c9cfda; border-radius: 6px; background: #ffffffed; color: #4d5970; box-shadow: 0 2px 8px #26324b1a; transform: translateY(-50%); }
+.page-arrow { position: absolute; top: 50%; z-index: 3; display: grid; place-items: center; width: 36px; height: 52px; padding: 0; border: 1px solid var(--border-strong); border-radius: 9px; background: var(--bg-glass-strong); color: var(--text-secondary); box-shadow: var(--shadow-sm); transform: translateY(-50%); }
 .page-arrow-left { left: 10px; }
 .page-arrow-right { right: 10px; }
-.page-arrow:hover:not(:disabled) { border-color: #9eadd0; background: #edf2fc; color: #304f91; }
-.page-arrow:disabled { color: #aab0bb; background: #f7f8fae6; box-shadow: none; }
-.answer-sheet { position: relative; margin: 0 auto; box-shadow: 0 3px 16px #2027371a; }
+.page-arrow:hover:not(:disabled) { border-color: var(--accent-border); background: var(--accent-soft); color: var(--accent-hover); }
+.page-arrow:disabled { color: var(--text-muted); background: var(--bg-glass-strong); box-shadow: none; }
+.answer-sheet { position: relative; margin: 0 auto; box-shadow: var(--shadow-md); }
 .answer-sheet.pending { visibility: hidden; }
 .answer-sheet img { display: block; width: 100%; height: auto; cursor: zoom-in; }
 .question-overlay { position: absolute; inset: 0; pointer-events: none; }
 .answer-overlay { z-index: 1; }
-.question-box { position: absolute; border: 2px solid #d14743; background: #dd4b4405; }
+.question-box { position: absolute; border: 2px solid #0d9488; background: #0d948810; }
 .answer-box { position: absolute; border: 2px solid #2775c6; background: #2775c60a; }
 .answer-box.overlaps-question { border-color: transparent; background: transparent; }
 .answer-box.overlaps-question::after { content: ''; position: absolute; inset: 2px; border: 2px dashed #2775c6; }
 .answer-box.overlaps-question .answer-box-index { left: 2px; top: 2px; border-radius: 3px; }
-.answer-box-index { position: absolute; left: -2px; top: -18px; display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 4px; border-radius: 3px 3px 0 0; background: #2775c6; color: #fff; font: 11px/17px Consolas, monospace; white-space: nowrap; }
+.answer-box-index { position: absolute; left: -2px; top: -18px; display: inline-flex; align-items: center; justify-content: center; min-width: 18px; height: 17px; padding: 0 4px; border-radius: 3px 3px 0 0; background: #2775c6; color: white; font: 11px/17px var(--font-mono); white-space: nowrap; }
 .box-options { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 20px; }
 .box-swatch { display: inline-block; width: 12px; height: 10px; border: 2px solid; }
-.question-swatch { border-color: #d14743; }
+.question-swatch { border-color: #0d9488; }
 .answer-swatch { border-color: #2775c6; }
-.question-id { position: absolute; z-index: 2; right: -2px; top: -24px; display: inline-flex; align-items: stretch; height: 23px; color: #fff; background: #c8423e; border-radius: 3px 3px 0 0; font: 12px Consolas, monospace; white-space: nowrap; pointer-events: auto; }
+.question-id { position: absolute; z-index: 2; right: -2px; top: -24px; display: inline-flex; align-items: stretch; height: 23px; color: white; background: #0d9488; border-radius: 3px 3px 0 0; font: 12px var(--font-mono); white-space: nowrap; pointer-events: auto; }
 .question-link, .question-copy { display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 2px 7px; }
 .question-copy { border-left: 1px solid #ffffff45; }
-.question-link:hover, .question-copy:hover { background: #ac322e; }
-.box-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 15px; font-size: 13px; color: #727987; border-bottom: 1px solid #e4e5e9; }
-.box-toolbar label { display: inline-flex; align-items: center; gap: 6px; color: #4c5362; }
-.box-toolbar input { accent-color: #4758c8; }
-.viewer-message { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 350px; gap: 13px; color: #848b99; font-size: 14px; text-align: center; }
+.question-link:hover, .question-copy:hover { background: #0f766e; }
+.box-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 10px 15px; font-size: 13px; color: var(--text-muted); border-bottom: 1px solid var(--border); }
+.box-toolbar label { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); }
+.box-toolbar input { accent-color: var(--accent); }
+.viewer-message { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: min(290px, 100%); gap: 13px; color: var(--text-muted); font-size: 14px; text-align: center; }
 .viewer-message.loading { position: absolute; inset: 0; }
-.viewer-message.error { color: #ac5751; }
-.viewer-footer { display: flex; justify-content: space-between; gap: 12px; padding: 9px 14px; color: #868c97; font-size: 12px; border-top: 1px solid #dfe2e8; }
+.viewer-message.error { color: var(--rose); }
+.viewer-footer { display: flex; justify-content: space-between; gap: 12px; padding: 9px 14px; color: var(--text-muted); font-size: 12px; border-top: 1px solid var(--border); }
 @media (max-width: 700px) { .image-stage { padding: 16px; } .viewer-footer { flex-wrap: wrap; } }
+
+.viewer-actions { display: flex; align-items: center; gap: 4px; }
+.judge-detail-toggle[aria-pressed=true] { background: var(--accent-soft); color: var(--accent-hover); }
+.judge-detail-controls, .rejudge-heading { flex-wrap: wrap; }
+.judge-detail:hover { border-color: var(--accent-border); }
+.is-fullscreen { overflow: auto; }
+.is-fullscreen .viewer-body { min-height: 180px; }
+@media (max-width: 900px) { .is-fullscreen .viewer-body.with-judgements { min-height: 400px; } }
 </style>

@@ -1,71 +1,62 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed } from 'vue'
 
 const props = defineProps<{ rows: { date: string; maximum: number | null; minimum: number | null }[] }>()
-const canvas = ref<HTMLCanvasElement>()
-const chartHeight = 104
-const numbers = computed(() => props.rows.flatMap(day => [day.maximum, day.minimum]).filter(value => value != null))
-const min = computed(() => Math.min(...numbers.value))
-const spread = computed(() => Math.max(1, Math.max(...numbers.value) - min.value))
-const y = (value: number): number => 24 + (1 - (value - min.value) / spread.value) * (chartHeight - 48)
-function draw(): void {
-  const el = canvas.value
-  if (!el) return
-  const width = el.clientWidth
-  const density = window.devicePixelRatio || 1
-  el.width = width * density
-  el.height = chartHeight * density
-  const ctx = el.getContext('2d')
-  if (!ctx || !width) return
-  ctx.scale(density, density)
-  const step = width / props.rows.length
-  for (const [field, color] of [['maximum', '#ffd38d'], ['minimum', '#96daf5']] as const) {
-    ctx.strokeStyle = ctx.fillStyle = color
-    ctx.lineWidth = 2
-    let previous: [number, number] | null = null
-    for (const [index, row] of props.rows.entries()) {
-      const value = row[field]
-      if (value == null) { previous = null; continue }
-      const x = (index + 0.5) * step
-      const height = y(value)
-      if (previous) {
-        ctx.beginPath()
-        ctx.moveTo(...previous)
-        const midpoint = (previous[0] + x) / 2
-        ctx.bezierCurveTo(midpoint, previous[1], midpoint, height, x, height)
-        ctx.stroke()
-      }
-      ctx.beginPath()
-      ctx.arc(x, height, 2.5, 0, Math.PI * 2)
-      ctx.fill()
-      previous = [x, height]
+const series = ['maximum', 'minimum'] as const
+const height = 116
+const chart = computed(() => {
+  const values = props.rows.flatMap(day => [day.maximum, day.minimum]).filter(value => value != null)
+  const min = values.length ? Math.min(...values) : 0
+  const max = values.length ? Math.max(...values) : 0
+  function y(value: number | null) {
+    if (value == null) return null
+    return max === min ? height / 2 : 24 + (max - value) / (max - min) * (height - 48)
+  }
+  // The SVG's x axis is in percent, matching the centres of the equal-width day cells.
+  const points = props.rows.map((row, i) => ({
+    x: (i + 0.5) * 100 / props.rows.length, maximum: y(row.maximum), minimum: y(row.minimum), row,
+  }))
+  const paths = { maximum: '', minimum: '', band: '' }
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i - 1], b = points[i], mid = (a.x + b.x) / 2
+    function curve(from: number, to: number, x: number) {
+      return `C${mid} ${from} ${mid} ${to} ${x} ${to}`
+    }
+    // Each segment is independent so that missing readings leave gaps in both lines and fill.
+    for (const field of series) {
+      const start = a[field], end = b[field]
+      if (start != null && end != null) paths[field] += `M${a.x} ${start}` + curve(start, end, b.x)
+    }
+    if (a.maximum != null && b.maximum != null && a.minimum != null && b.minimum != null) {
+      paths.band += `M${a.x} ${a.maximum}` + curve(a.maximum, b.maximum, b.x)
+        + `L${b.x} ${b.minimum}` + curve(b.minimum, a.minimum, a.x) + 'Z'
     }
   }
-}
-
-let resize: ResizeObserver | undefined
-onMounted(() => {
-  if (!canvas.value) return
-  resize = new ResizeObserver(draw)
-  resize.observe(canvas.value)
-  draw()
+  return { points, paths }
 })
-onUnmounted(() => resize?.disconnect())
-watch(() => props.rows, draw, { flush: 'post' })
 </script>
 
 <template>
-  <div class="temperature-trend" :style="{ height: chartHeight + 'px' }">
-    <canvas ref="canvas" aria-hidden="true" />
-    <div class="temperature-labels">
-      <div v-for="day in rows" :key="day.date">
-        <span class="maximum" :style="{ top: (day.maximum == null ? 14 : y(day.maximum) - 12) + 'px' }">
-          <span class="weather-sr">最高温</span>{{ day.maximum == null ? '—' : Math.round(day.maximum) + '°' }}
+  <div class="temperature-trend" :style="{ height: height + 'px' }">
+    <svg :viewBox="`0 0 100 ${height}`" preserveAspectRatio="none" aria-hidden="true">
+      <defs>
+        <linearGradient id="temperature-band" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="#f97316" stop-opacity=".22" />
+          <stop offset="1" stop-color="#0ea5e9" stop-opacity=".06" />
+        </linearGradient>
+      </defs>
+      <path :d="chart.paths.band" fill="url(#temperature-band)" />
+      <path v-for="field in series" :key="field" :class="field" :d="chart.paths[field]" fill="none" stroke="currentColor"
+        stroke-width="2.4" vector-effect="non-scaling-stroke" stroke-linecap="round" />
+    </svg>
+    <template v-for="point in chart.points" :key="point.row.date">
+      <template v-for="field in series" :key="field">
+        <span v-if="point[field] != null" class="trend-dot" :class="field" aria-hidden="true"
+          :style="{ left: point.x + '%', top: point[field] + 'px' }" />
+        <span class="trend-value" :class="field" :style="{ left: point.x + '%', top: (point[field] ?? (field === 'maximum' ? 24 : height - 24)) + 'px' }">
+          <span class="weather-sr">{{ field === 'maximum' ? '最高温' : '最低温' }}</span>{{ point.row[field] == null ? '—' : Math.round(point.row[field]) + '°' }}
         </span>
-        <span class="minimum" :style="{ top: (day.minimum == null ? 88 : y(day.minimum) + 12) + 'px' }">
-          <span class="weather-sr">最低温</span>{{ day.minimum == null ? '—' : Math.round(day.minimum) + '°' }}
-        </span>
-      </div>
-    </div>
+      </template>
+    </template>
   </div>
 </template>

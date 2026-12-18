@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { submitInSandbox } from '../sdk/submit'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Image as ImageIcon, LoaderCircle, Maximize, Minus, Plus } from '@lucide/vue'
 import { parseHttpUrl } from '../../src/shared/http-url'
@@ -88,8 +89,9 @@ if (address.value) submit()
 <template>
   <main class="preview-page">
     <form class="address-bar" @submit.prevent="submit">
+      <ImageIcon :size="18" aria-hidden="true" />
       <input v-model="address" class="address" aria-label="图片网址" placeholder="粘贴或输入图片网址" type="text" inputmode="url" autocomplete="off" spellcheck="false" />
-      <button class="button primary" type="submit">预览</button>
+      <button class="button primary" type="submit" @click="submitInSandbox">预览</button>
     </form>
 
     <section ref="viewport" class="viewport" aria-label="图片预览区" tabindex="0" :aria-busy="!!request && !imageSize && !error" @wheel="zoomWheel">
@@ -118,45 +120,48 @@ if (address.value) submit()
 <style scoped>
 .preview-page {
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  height: 100vh;
-  color-scheme: dark;
-  color: #edf2f5;
-  background: var(--canvas);
-  --accent: #69b8a2;
-  --accent-hover: #82c8b3;
-  --canvas: #0d1014;
-  --line: #353e48;
-  --surface: #1a2027;
-  --text-secondary: #aab5c1;
+  grid-template-rows: auto minmax(0, 1fr) 80px;
+  height: 100%;
+  background: #0b0e13;
+  color: #f1f5f9;
+  position: relative;
 }
-.address-bar, .zoom-bar {
+.address-bar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 10px 14px;
-  background: var(--surface);
+  background: rgba(20, 25, 34, 0.9);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-.address-bar { border-bottom: 1px solid var(--line); }
-.address {
-  flex: 1;
-  min-width: 0;
-  height: 38px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-  background: #20262e;
-  color: #edf2f5;
-}
-.address::placeholder { color: #85919e; }
-.address-bar .primary { color: #112922; }
 .viewport {
   overflow: auto;
+
+  background: radial-gradient(circle at 50% 45%, #161d27 0%, #0b0e13 70%);
 }
-.viewport:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
+.zoom-bar {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(22, 27, 36, 0.88);
+  -webkit-backdrop-filter: blur(18px);
+  backdrop-filter: blur(18px);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
 }
+
+.preview-page { color-scheme: dark; }
+.address-bar svg { color: #94a3b8; }
+.address { flex: 1; height: 34px; padding: 0 11px; font: 12.5px var(--font-mono); border: 1px solid #ffffff24; border-radius: 8px; background: #ffffff0f; }
+.address::placeholder { color: #94a3b8; }
+.address:focus { border-color: #2dd4bf; box-shadow: var(--ring); }
+.viewport:focus-visible { outline-offset: -2px; }
 .image-stage {
   display: grid;
   place-items: center;
@@ -176,39 +181,18 @@ if (address.value) submit()
   display: grid;
   justify-items: center;
   gap: 10px;
-  color: var(--text-secondary);
+  color: #cbd5e1;
   text-align: center;
 }
 .failure { color: #f09a91; }
-.zoom-bar {
-  justify-content: center;
-  border-top: 1px solid var(--line);
-}
-.zoom-bar .icon-button:not(:disabled) { color: #bac5cf; }
-.zoom-bar .icon-button:hover:not(:disabled) { background: #27313a; color: #fff; }
-.zoom-slider {
-  width: clamp(64px, 23vw, 220px);
-  min-width: 0;
-  accent-color: var(--accent);
-}
-.zoom-value {
-  width: 48px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  color: #edf2f5;
-}
-.fit-button {
-  min-height: 32px;
-  padding: 5px 9px;
-  background: #20262e;
-  border-color: #414c58;
-  color: #d9e1e8;
-}
-.fit-button:hover:not(:disabled) { background: #2a333d; border-color: #62717e; }
-.fit-button:disabled { color: #84909d; }
-.fit-button[aria-pressed="true"] { color: var(--accent); border-color: #69b8a2; }
-.zoom-hint { color: #84909d; font-size: 12px; white-space: nowrap; }
-@media (max-width: 620px) {
-  .zoom-hint { display: none; }
-}
+.zoom-bar { width: max-content; max-width: calc(100% - 16px); }
+.zoom-bar .icon-button { color: #cbd5e1; border-radius: 50%; }
+.zoom-bar .icon-button:hover:not(:disabled), .zoom-bar .fit-button:hover:not(:disabled) { background: #ffffff1a; color: #fff; }
+.zoom-slider { width: clamp(64px, 23vw, 220px); margin: 0; cursor: pointer; }
+.zoom-value { min-width: 42px; text-align: center; font: 12px var(--font-mono); }
+.fit-button { height: 30px; padding-inline: 9px; border-radius: 99px; border-color: #ffffff26; background: #ffffff0a; color: #e2e8f0; }
+.fit-button[aria-pressed=true] { color: #5eead4; background: #14b8a61c; border-color: #14b8a666; }
+.zoom-hint { color: #94a3b8; font-size: 12px; white-space: nowrap; }
+@media (max-width: 620px) { .zoom-hint { display: none; } }
+@media (max-width: 430px) { .zoom-bar { gap: 3px; padding-inline: 6px; } .fit-button { font-size: 12px; padding-inline: 6px; } }
 </style>
