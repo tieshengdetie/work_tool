@@ -50,7 +50,7 @@ macOS 安装包的最低系统版本为 12.0。Windows 版使用 WebView2。
 
 安装并启用「截图」，从启动器搜索「截图」或 `screenshot`。在「设置 → 插件设置 → 截图」可录入全局快捷键。单击选中窗口，或拖动框选区域。截图支持矩形、箭头、文字和实心遮挡，可复制到剪贴板、保存为 PNG，或置顶到独立浮窗。
 
-macOS 首次截图如提示权限不足，在「系统设置 → 隐私与安全性 → 屏幕录制」授权 WorkTool，然后退出并重新打开。详细快捷键和操作见 [截图指南](docs/plugins.md#截图)。
+macOS 首次截图如提示权限不足，在「系统设置 → 隐私与安全性 → 屏幕录制」（部分版本为「录屏与系统录音」）授权 WorkTool，然后从托盘退出并重新打开。若此前使用过 ad-hoc 签名的旧安装包覆盖更新导致开关已开但仍提示无权限，请先在系统设置中选中 WorkTool 点左下角 `−` 移除（或执行 `tccutil reset ScreenCapture com.worktool.desktop`）再重新授权。详细快捷键和操作见 [截图指南](docs/plugins.md#截图)。
 
 ### 剪贴板
 
@@ -203,7 +203,16 @@ npm run test:rust
 | Windows NSIS | `npm run dist:win` | `src-tauri/target/release/bundle/nsis/` |
 | Windows 调试安装包 | `npm run dist:win:debug` | `src-tauri/target/debug/bundle/nsis/` |
 
-指定 `--target` 时，Cargo 会在 `target/` 下增加以目标平台命名的目录。macOS 本地包默认使用 ad hoc 签名。正式分发可使用 Apple Developer 证书签名并配置公证凭据。
+指定 `--target` 时，Cargo 会在 `target/` 下增加以目标平台命名的目录。
+
+`npm run dist:mac` 会按以下优先级选择 macOS 代码签名身份：
+
+1. 环境变量 `APPLE_SIGNING_IDENTITY`（例如正式分发的 `Developer ID Application: ...`，或显式传入 `-` 使用 ad-hoc 签名）。
+2. 环境变量 `APPLE_CERTIFICATE`（CI 导入证书时由 Tauri 自动识别）。
+3. 环境变量 `WORKTOOL_MAC_SIGNING_IDENTITY` 或本机钥匙串中已信任的本地自签名证书 `WorkTool Local Signing`。
+4. 以上均未配置时回退到 `src-tauri/tauri.conf.json` 中的 ad-hoc 签名（`-`）。
+
+在 macOS 上反复本地打包覆盖安装时，ad-hoc 签名每次都会生成新的二进制哈希（`cdhash`），会导致「录屏与系统录音」「辅助功能」「输入监控」和钥匙串授权反复失效。可运行一次 `npm run mac:cert` 在登录钥匙串中创建并信任本地代码签名证书 `WorkTool Local Signing`，之后运行 `npm run dist:mac` 会自动使用该证书签名，覆盖安装后系统权限持续保留。正式分发请使用 Apple Developer 证书签名并配置公证凭据。
 
 `npm run plugins:official` 可单独构建官方插件包。开发本地插件时，可运行 `npm run plugin:build -- plugins/example-notes`。包格式、SDK、签名和平台工作进程见 [插件 SDK 指南](docs/plugins.md)。
 
