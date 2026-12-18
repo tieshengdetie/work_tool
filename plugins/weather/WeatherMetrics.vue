@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { CloudSun, Droplet, Sun, Thermometer, Wind } from '@lucide/vue'
-import type { Forecast } from './forecast'
+import { windScale, type Forecast } from './forecast'
 
 const props = defineProps<{ current: Forecast['current'] }>()
 
@@ -13,8 +13,7 @@ function scale(value: number | null, min: number, max: number, levels: [number, 
 }
 const metrics = computed(() => {
   const { feelsLike, humidity, uvIndex, wind, cloudCover } = props.current
-  const windRange = wind?.match(/\d+/g)
-  const windLevel = windRange ? Number(windRange.at(-1)) : null
+  const windLevel = windScale(wind)
   return [
     { key: 'feels', label: '体感温度', icon: Thermometer, value: feelsLike, unit: '°C', ticks: ['冷 -10°', '舒适', '热 35°'],
       ...scale(feelsLike, -10, 35, [[5, '寒冷'], [16, '偏凉'], [26, '舒适'], [32, '偏热'], [Infinity, '炎热']]) },

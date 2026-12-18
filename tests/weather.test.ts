@@ -1,7 +1,7 @@
 import { effectScope, reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Result } from '../src/shared/types'
-import { cacheNeedsRefresh, cityRegion, forecastDays, type CachedForecast, type City } from '../plugins/weather/forecast'
+import { cacheNeedsRefresh, cityRegion, forecastDays, windScale, type CachedForecast, type City } from '../plugins/weather/forecast'
 import { useWeather } from '../plugins/weather/use-weather'
 
 const sdk = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), call: vi.fn() }))
@@ -31,6 +31,15 @@ function cached(timezone = 'Asia/Shanghai', localDate = '2026-11-28'): CachedFor
     })).reverse(),
   } }
 }
+
+it('handles numeric wind scales and uses the upper end of text ranges for the bars', () => {
+  expect(windScale(2)).toBe(2)
+  expect(windScale(0)).toBe(0)
+  expect(windScale('2')).toBe(2)
+  expect(windScale('2-3')).toBe(3)
+  expect(windScale(null)).toBeNull()
+  expect(windScale('')).toBeNull()
+})
 
 describe('weather forecast dates', () => {
   it('orders 10 days including today and marks days eight through ten as trends', () => {

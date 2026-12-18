@@ -26,7 +26,7 @@ export interface Forecast {
   localDate: string
   current: {
     time: string | null; temperature: number | null; condition: string | null; icon: string | null
-    feelsLike: number | null; humidity: number | null; cloudCover: number | null; uvIndex: number | null; wind: string | null
+    feelsLike: number | null; humidity: number | null; cloudCover: number | null; uvIndex: number | null; wind: number | string | null
   }
   days: ForecastDay[]
   hours: { time: string; temperature: number | null; condition: string | null; icon: string | null; rainProbability: number | null }[]
@@ -43,6 +43,13 @@ const dayMs = 86_400_000
 const cacheLifetime = 30 * 60_000
 const dateParts = { year: 'numeric', month: '2-digit', day: '2-digit' } as const
 const weekdayFormatter = new Intl.DateTimeFormat('zh-CN', { weekday: 'short', timeZone: 'UTC' })
+
+export function windScale(value: Forecast['current']['wind']): number | null {
+  // Use the upper end of a range for the bars, keeping the original reading for display.
+  const parsed = typeof value === 'string' ? Number(value.match(/\d+(?:\.\d+)?/g)?.at(-1)) : value
+  return Number.isFinite(parsed) ? parsed : null
+}
+
 export function cityRegion(city: City): string {
   const region = [city.admin1, city.admin2, city.admin3, city.admin4, city.country]
     .filter(part => part && part !== city.name)
