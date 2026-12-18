@@ -62,4 +62,4 @@ await workspace.dirty(false)
 
 `0.1.x` 升级时使用原配置目录和插件 ID。首次生成注册表时恢复仍在官方目录中的原内置插件。收藏、历史、插件数据、日程及保险库文件继续使用原存储规则，旧题目查询环境偏好在首次打开工作区时迁移。全新安装预装 JSON 工具，其他官方插件可从内置目录安装。
 
-在 macOS 使用 `npm run dist:mac` 生成 DMG（优先使用 `APPLE_SIGNING_IDENTITY`、其次自动检测本机 `WorkTool Local Signing` 自签名证书，最后回退到 ad-hoc 签名；可运行 `npm run mac:cert` 一次性创建本地证书以避免覆盖安装后录屏等 TCC 权限失效）。在 Windows 使用 `npm run dist:win` 生成 NSIS 安装程序。仓库保留 Apple Silicon 发布工作流，另提供 Windows 构建与测试工作流。
+在 macOS 使用 `npm run dist:mac` 生成 DMG。本地打包默认要求稳定的签名证书，以免覆盖安装后录屏等权限失效。首次配置和临时签名方式见 [macOS 打包说明](../README.md#检查与打包)。在 Windows 使用 `npm run dist:win` 生成 NSIS 安装程序。仓库保留 Apple Silicon 发布工作流，另提供 Windows 构建与测试工作流。

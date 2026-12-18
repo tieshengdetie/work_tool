@@ -70,6 +70,15 @@ static bool drawImage(CGImageRef image, WTDisplay display, uint8_t *buffer) {
     return true;
 }
 
+static void logCaptureError(NSString *operation, NSError *error) {
+    if (error) {
+        NSLog(@"[WorkTool screenshot] %@ failed: domain=%@ code=%ld",
+            operation, error.domain, (long)error.code);
+    } else {
+        NSLog(@"[WorkTool screenshot] %@ failed without an NSError", operation);
+    }
+}
+
 static NSArray *captureModern(const WTDisplay *displays, size_t count) API_AVAILABLE(macos(14.0)) {
     // Lazy-load the framework so the same binary launches on macOS 12.0.
     static dispatch_once_t once;
@@ -85,9 +94,14 @@ static NSArray *captureModern(const WTDisplay *displays, size_t count) API_AVAIL
     [contentClass getShareableContentExcludingDesktopWindows:NO onScreenWindowsOnly:YES
         completionHandler:^(SCShareableContent *result, NSError *error) {
             content = result;
+            if (!result) logCaptureError(@"获取可共享屏幕内容", error);
             dispatch_semaphore_signal(ready);
         }];
-    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0 || !content) return nil;
+    if (dispatch_semaphore_wait(ready, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) != 0) {
+        NSLog(@"[WorkTool screenshot] ScreenCaptureKit shareable content timed out");
+        return nil;
+    }
+    if (!content) return nil;
 
     NSMutableArray *images = [NSMutableArray arrayWithCapacity:count];
     for (size_t i = 0; i < count; i++) [images addObject:NSNull.null];
@@ -98,7 +112,10 @@ static NSArray *captureModern(const WTDisplay *displays, size_t count) API_AVAIL
         for (SCDisplay *item in content.displays) {
             if (item.displayID == display.id) { source = item; break; }
         }
-        if (!source) return nil;
+        if (!source) {
+            NSLog(@"[WorkTool screenshot] display %u was not returned by ScreenCaptureKit", display.id);
+            return nil;
+        }
         SCContentFilter *filter = [[filterClass alloc] initWithDisplay:source excludingWindows:@[]];
         SCStreamConfiguration *config = [[configClass alloc] init];
         config.width = display.pixelWidth;
@@ -109,11 +126,16 @@ static NSArray *captureModern(const WTDisplay *displays, size_t count) API_AVAIL
             completionHandler:^(CGImageRef image, NSError *error) {
                 if (image) {
                     @synchronized (images) { images[i] = (__bridge id)image; }
+                } else {
+                    logCaptureError(@"采集显示器画面", error);
                 }
                 dispatch_group_leave(group);
             }];
     }
-    if (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC)) != 0) return nil;
+    if (dispatch_group_wait(group, dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC)) != 0) {
+        NSLog(@"[WorkTool screenshot] ScreenCaptureKit image capture timed out");
+        return nil;
+    }
     return images;
 }
 

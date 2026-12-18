@@ -62,10 +62,18 @@ export function resolveMacSigningIdentity(env = process.env, availableIdentities
     return { identity: DEFAULT_LOCAL_SIGNING_IDENTITY, source: 'local-cert' }
   }
 
-  return { identity: '-', source: 'adhoc' }
+  if (env.CI === 'true' || env.CI === '1') {
+    return { identity: '-', source: 'adhoc' }
+  }
+
+  throw new Error(
+    `未找到 "${DEFAULT_LOCAL_SIGNING_IDENTITY}"，已停止本地打包，避免覆盖安装后录屏权限失效。` +
+    '请先检查当前终端能否访问登录钥匙串，首次配置可运行 npm run mac:cert。' +
+    '仅在需要临时签名包时显式设置 APPLE_SIGNING_IDENTITY="-"。',
+  )
 }
 
-export function buildTauriEnv(baseEnv = process.env, identity = '-') {
+export function buildTauriEnv(baseEnv, identity) {
   const nextEnv = { ...baseEnv }
   for (const key of OPTIONAL_APPLE_ENV_KEYS) {
     if (typeof nextEnv[key] === 'string' && nextEnv[key].trim() === '') {
@@ -99,7 +107,7 @@ function main() {
   const availableIdentities = needsKeychainLookup ? listKeychainIdentities() : []
   const resolved = resolveMacSigningIdentity(process.env, availableIdentities)
 
-  if (resolved.source === 'adhoc') {
+  if (resolved.identity === '-') {
     console.warn(
       `[worktool] 使用 ad-hoc 签名 ("-")。重新构建覆盖安装后 macOS 屏幕录制/辅助功能/输入监控权限会失效；` +
       `建议运行 "npm run mac:cert" 创建本地自签名证书 "${DEFAULT_LOCAL_SIGNING_IDENTITY}"，或设置 APPLE_SIGNING_IDENTITY 环境变量。`,

@@ -18,6 +18,11 @@ use tauri::{
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
+#[cfg(target_os = "macos")]
+extern "C" {
+    fn wt_set_application_icon(bytes: *const u8, length: usize);
+}
+
 const LAUNCHER_WIDTH: f64 = 808.0;
 const LAUNCHER_HEIGHT: f64 = 468.0;
 
@@ -406,6 +411,11 @@ pub fn setup(
     app: &tauri::App,
     preferences: &LocalPreferences,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        let icon = include_bytes!("../icons/icon.png");
+        wt_set_application_icon(icon.as_ptr(), icon.len());
+    }
     app.manage(WindowState::default());
     app.manage(ShortcutTap::default());
     let tap = app.state::<ShortcutTap>();

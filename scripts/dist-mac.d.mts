@@ -15,6 +15,6 @@ export function resolveMacSigningIdentity(
 ): ResolvedSigningIdentity
 
 export function buildTauriEnv(
-  baseEnv?: NodeJS.ProcessEnv,
-  identity?: string | null,
+  baseEnv: NodeJS.ProcessEnv,
+  identity: string | null,
 ): NodeJS.ProcessEnv

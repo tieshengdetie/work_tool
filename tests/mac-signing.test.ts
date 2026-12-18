@@ -82,11 +82,19 @@ describe('macOS signing identity resolution', () => {
     ).toThrow(/Missing Cert/)
   })
 
-  it('falls back to ad-hoc signing when no certificate is configured or present', () => {
-    expect(resolveMacSigningIdentity({ APPLE_SIGNING_IDENTITY: '' }, [])).toEqual({
+  it('blocks implicit ad-hoc signing when the local keychain is unavailable or lacks the expected identity', () => {
+    expect(() => resolveMacSigningIdentity({}, [])).toThrow(/已停止本地打包/)
+    expect(() => resolveMacSigningIdentity({ APPLE_SIGNING_IDENTITY: ' ', CI: 'false' }, ['Other Cert']))
+      .toThrow(/WorkTool Local Signing/)
+  })
+
+  it.each(['true', '1'])('allows the existing CI fallback with CI=%s', (CI) => {
+    expect(resolveMacSigningIdentity({ CI, APPLE_SIGNING_IDENTITY: '' }, [])).toEqual({
       identity: '-',
       source: 'adhoc',
     })
+    expect(resolveMacSigningIdentity({ CI }, [DEFAULT_LOCAL_SIGNING_IDENTITY]).identity)
+      .toBe(DEFAULT_LOCAL_SIGNING_IDENTITY)
   })
 
   it('strips empty optional Apple secrets from Tauri env and preserves non-empty values', () => {

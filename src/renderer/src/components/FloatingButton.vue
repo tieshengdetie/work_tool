@@ -18,7 +18,7 @@ async function toggle(): Promise<void> { await dragPromise; await desktop.toggle
   <div class="floating-shell">
     <button class="floating-button" aria-label="打开应用列表，按住拖动" title="应用列表 · 点击打开，拖动贴边"
       @pointerdown="startDrag" @pointerup="endDrag" @pointercancel="endDrag" @click="toggle">
-      <BrandMark width="25" height="25" />
+      <BrandMark />
     </button>
   </div>
 </template>

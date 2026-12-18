@@ -242,7 +242,7 @@ onUnmounted(() => {
 <template>
   <main class="manager" aria-label="WorkTool 管理中心" @keydown="key">
     <header class="manager-bar">
-      <span class="manager-brand"><span class="wt-symbol"><BrandMark width="15" height="15" /></span><strong>WorkTool</strong></span>
+      <span class="manager-brand"><BrandMark /><strong>WorkTool</strong></span>
       <nav aria-label="管理中心">
         <button :aria-current="page === 'catalog' ? 'page' : undefined" @click="navigate('catalog')"><Blocks :size="16" />插件中心</button>
         <button :aria-current="page === 'features' ? 'page' : undefined" @click="navigate('features')"><ListTree :size="16" />所有功能</button>

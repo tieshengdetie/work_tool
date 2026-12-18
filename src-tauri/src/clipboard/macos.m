@@ -6,6 +6,19 @@
 #include <string.h>
 #include <unistd.h>
 
+void wt_set_application_icon(const uint8_t *bytes, size_t length) {
+    @autoreleasepool {
+        NSData *data = [NSData dataWithBytes:bytes length:length];
+        NSImage *image = [[NSImage alloc] initWithData:data];
+        if (!image) return;
+        void (^setIcon)(void) = ^{
+            NSApp.applicationIconImage = image;
+        };
+        if (NSThread.isMainThread) setIcon();
+        else dispatch_sync(dispatch_get_main_queue(), setIcon);
+    }
+}
+
 typedef struct {
     pid_t pid;
     AXUIElementRef window;

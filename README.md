@@ -50,7 +50,7 @@ macOS 安装包的最低系统版本为 12.0。Windows 版使用 WebView2。
 
 安装并启用「截图」，从启动器搜索「截图」或 `screenshot`。在「设置 → 插件设置 → 截图」可录入全局快捷键。单击选中窗口，或拖动框选区域。截图支持矩形、箭头、文字和实心遮挡，可复制到剪贴板、保存为 PNG，或置顶到独立浮窗。
 
-macOS 首次截图如提示权限不足，在「系统设置 → 隐私与安全性 → 屏幕录制」（部分版本为「录屏与系统录音」）授权 WorkTool，然后从托盘退出并重新打开。若此前使用过 ad-hoc 签名的旧安装包覆盖更新导致开关已开但仍提示无权限，请先在系统设置中选中 WorkTool 点左下角 `−` 移除（或执行 `tccutil reset ScreenCapture com.worktool.desktop`）再重新授权。详细快捷键和操作见 [截图指南](docs/plugins.md#截图)。
+macOS 首次截图如提示权限不足，在「系统设置 → 隐私与安全性 → 屏幕录制」（部分版本为「录屏与系统录音」）授权 WorkTool，然后从托盘退出并重新打开。若覆盖更新后开关已开却仍提示无权限，请先用原证书签名的版本覆盖安装并重启 WorkTool。仅在仍无法截图时，移除录屏列表中的 WorkTool，重新添加 `/Applications/WorkTool.app` 并授权。详细快捷键和操作见 [截图指南](docs/plugins.md#截图)。
 
 ### 剪贴板
 
@@ -210,7 +210,7 @@ npm run test:rust
 1. 环境变量 `APPLE_SIGNING_IDENTITY`（例如正式分发的 `Developer ID Application: ...`，或显式传入 `-` 使用 ad-hoc 签名）。
 2. 环境变量 `APPLE_CERTIFICATE`（CI 导入证书时由 Tauri 自动识别）。
 3. 环境变量 `WORKTOOL_MAC_SIGNING_IDENTITY` 或本机钥匙串中已信任的本地自签名证书 `WorkTool Local Signing`。
-4. 以上均未配置时回退到 `src-tauri/tauri.conf.json` 中的 ad-hoc 签名（`-`）。
+4. 本地打包找不到证书时会停止。若之前已配置证书，先检查构建进程能否访问登录钥匙串，避免重复创建同名证书。CI 在没有配置证书时仍可生成 ad-hoc 包。
 
 在 macOS 上反复本地打包覆盖安装时，ad-hoc 签名每次都会生成新的二进制哈希（`cdhash`），会导致「录屏与系统录音」「辅助功能」「输入监控」和钥匙串授权反复失效。可运行一次 `npm run mac:cert` 在登录钥匙串中创建并信任本地代码签名证书 `WorkTool Local Signing`，之后运行 `npm run dist:mac` 会自动使用该证书签名，覆盖安装后系统权限持续保留。正式分发请使用 Apple Developer 证书签名并配置公证凭据。
 

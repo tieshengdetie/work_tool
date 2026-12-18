@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { AppWindow, Blocks, Clipboard, Command, ExternalLink, Pin, Search, Settings2, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { AppWindow, Blocks, Clipboard, ExternalLink, Pin, Search, Settings2, X } from '@lucide/vue'
+import BrandMark from './BrandMark.vue'
 import PluginIcon from './PluginIcon.vue'
 import type { LauncherState } from '../../../shared/types'
 import { desktop, unwrap } from '../api'
@@ -19,7 +20,7 @@ const query = ref(''), suggested = ref(''), error = ref('')
 const search = ref<HTMLInputElement>()
 const shell = ref<HTMLElement>(), body = ref<HTMLElement>(), menuElement = ref<HTMLElement>()
 const loaded = ref(false), busy = ref(false), selected = ref('')
-const menu = ref<{ tile: PluginTile; x: number; y: number }>()
+const menu = shallowRef<{ tile: PluginTile; x: number; y: number }>()
 const index = computed(() => entries(plugins.value))
 const input = computed(() => query.value || suggested.value)
 const contentMatches = computed(() => input.value ? inputMatches(index.value, input.value) : [])
@@ -211,7 +212,7 @@ function context(tile: Tile, event: MouseEvent) {
   const current = { tile, x: event.clientX, y: event.clientY }
   menu.value = current
   void nextTick(() => {
-    if (menu.value?.tile !== tile || !shell.value || !menuElement.value) return
+    if (menu.value !== current || !shell.value || !menuElement.value) return
     const bounds = shell.value.getBoundingClientRect()
     const { offsetWidth, offsetHeight } = menuElement.value
     menu.value = {
@@ -279,7 +280,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
   <div class="launch-stage" @click.self="hide">
     <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @pointerdown.capture="($event.target as Element).closest('button') && skipAutoOpen()">
       <header class="launch-search" @click="menu = undefined">
-        <span class="wt-symbol"><Command :size="17" /></span>
+        <BrandMark />
         <div class="launch-search-field">
           <div v-if="clipboardPreview" class="launch-clipboard-preview" aria-label="剪贴板内容摘要">
             <Clipboard :size="15" aria-hidden="true" />
