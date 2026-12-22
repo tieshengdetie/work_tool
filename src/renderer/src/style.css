@@ -7,9 +7,10 @@ body { overflow: hidden; }
   flex: none;
   width: 32px;
   height: 32px;
+  border-radius: 50%;
   pointer-events: none;
-  /* Compensate for the transparent padding in the app icon. */
-  transform: scale(1.14);
+  /* Show the central 704px of the 1024px artwork, inside the white margin. */
+  background: url('/worktool.jpg') center / 145.455% no-repeat;
 }
 .quiet { color: var(--text-muted); padding: 12px 0; font-size: 13px; }
 .status-error { color: var(--rose); overflow-wrap: anywhere; }
@@ -19,7 +20,7 @@ body { overflow: hidden; }
   touch-action: none;
   width: 54px;
   height: 54px;
-  border-radius: 17px;
+  border-radius: 50%;
   transition: transform 180ms var(--ease);
 }
 .floating-button:hover { transform: scale(1.07) translateY(-2px); }

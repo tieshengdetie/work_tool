@@ -262,6 +262,21 @@ mod launcher_tests {
     use super::*;
 
     #[test]
+    fn round_mark_has_transparent_corners_and_no_white_rim() {
+        let icon = round_mark().unwrap();
+        let n = icon.width();
+        assert_eq!(n, icon.height());
+        for (x, y) in [(0, 0), (n - 1, 0), (0, n - 1), (n - 1, n - 1)] {
+            assert_eq!(icon.get_pixel(x, y)[3], 0);
+        }
+        for (x, y) in [(1, n / 2), (n - 2, n / 2), (n / 2, 1), (n / 2, n - 2)] {
+            let [red, green, _, alpha] = icon.get_pixel(x, y).0;
+            assert_eq!(alpha, 255);
+            assert!(green > red);
+        }
+    }
+
+    #[test]
     fn centers_in_the_work_area_of_a_scaled_secondary_display() {
         let (position, size) = launcher_bounds(
             PhysicalPosition::new(-1600, 40),
@@ -407,14 +422,31 @@ pub fn set_shortcut_recording(
         .store(active, Ordering::Relaxed);
     Ok(())
 }
+// Match the circular viewport in .wt-symbol. Blend the outer pixel for smooth edges.
+fn round_mark() -> image::ImageResult<image::RgbaImage> {
+    let source = image::load_from_memory(include_bytes!("../../src/renderer/public/worktool.jpg"))?;
+    let mut mark = source.crop_imm(160, 160, 704, 704).to_rgba8();
+    let radius = mark.width() as f32 / 2.0;
+    for (x, y, pixel) in mark.enumerate_pixels_mut() {
+        let dx = x as f32 + 0.5 - radius;
+        let dy = y as f32 + 0.5 - radius;
+        let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
+        pixel[3] = (coverage * 255.0).round() as u8;
+    }
+    Ok(mark)
+}
+
 pub fn setup(
     app: &tauri::App,
     preferences: &LocalPreferences,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let mark = round_mark()?;
     #[cfg(target_os = "macos")]
-    unsafe {
-        let icon = include_bytes!("../icons/icon.png");
-        wt_set_application_icon(icon.as_ptr(), icon.len());
+    {
+        let mut png = std::io::Cursor::new(Vec::new());
+        mark.write_to(&mut png, image::ImageFormat::Png)?;
+        let bytes = png.into_inner();
+        unsafe { wt_set_application_icon(bytes.as_ptr(), bytes.len()) };
     }
     app.manage(WindowState::default());
     app.manage(ShortcutTap::default());
@@ -429,7 +461,7 @@ pub fn setup(
     let settings = MenuItem::with_id(app, "settings", "管理中心", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出桌面工具", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
-    let icon = Image::from_bytes(include_bytes!("../icons/icon.png"))?;
+    let icon = Image::new(mark.as_raw(), mark.width(), mark.height());
     TrayIconBuilder::new()
         .icon(icon)
         .tooltip("桌面工具")
