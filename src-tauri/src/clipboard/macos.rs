@@ -1,17 +1,22 @@
 use super::DragData;
 use crate::models::AppResult;
 use std::{
-    ffi::{c_void, CString},
+    ffi::{c_int, c_void, CString},
     sync::Arc,
+    time::Duration,
 };
 use tauri::WebviewWindow;
 
 extern "C" {
+    fn wt_clip_init_observer();
     fn wt_clip_sequence() -> i64;
     fn wt_clip_read_png(buffer: *mut u8, capacity: usize) -> usize;
     fn wt_clip_capture() -> usize;
+    fn wt_clip_last_external(elapsed_ms: *mut u64) -> usize;
     fn wt_clip_release(target: usize);
-    fn wt_clip_restore(target: usize) -> bool;
+    fn wt_clip_ensure_permission() -> bool;
+    fn wt_clip_restore(target: usize) -> c_int;
+    fn wt_clip_is_ready(target: usize, retry_activate: bool) -> c_int;
     fn wt_clip_paste(target: usize) -> bool;
     fn wt_clip_drag(
         window: *mut c_void,
@@ -30,6 +35,11 @@ impl Drop for WindowToken {
 }
 #[derive(Clone)]
 pub struct Target(Arc<WindowToken>);
+
+pub fn init_observer() {
+    unsafe { wt_clip_init_observer() }
+}
+
 pub fn sequence() -> i64 {
     unsafe { wt_clip_sequence() }
 }
@@ -62,11 +72,72 @@ pub fn capture_target() -> Option<Target> {
     let token = unsafe { wt_clip_capture() };
     (token != 0).then(|| Target(Arc::new(WindowToken(token))))
 }
-pub fn restore_native(target: &Target) -> bool {
-    unsafe { wt_clip_restore(target.0 .0) }
+pub fn last_external_target() -> Option<(Duration, Target)> {
+    let mut elapsed_ms = u64::MAX;
+    let token = unsafe { wt_clip_last_external(&mut elapsed_ms) };
+    (token != 0).then(|| {
+        (
+            Duration::from_millis(elapsed_ms),
+            Target(Arc::new(WindowToken(token))),
+        )
+    })
 }
-pub fn paste_native(target: &Target) -> bool {
-    unsafe { wt_clip_paste(target.0 .0) }
+
+const ACCESSIBILITY_ERROR: &str =
+    "请在 macOS「系统设置 → 隐私与安全性 → 辅助功能」中开启 WorkTool 权限";
+
+pub async fn paste_target(
+    window: &WebviewWindow,
+    target: &Target,
+    expected: i64,
+) -> AppResult<()> {
+    if !unsafe { wt_clip_ensure_permission() } {
+        return Err(ACCESSIBILITY_ERROR.into());
+    }
+    window.hide().map_err(|_| "无法收起剪贴板窗口")?;
+    match unsafe { wt_clip_restore(target.0 .0) } {
+        1 => {}
+        -1 => {
+            let _ = window.show();
+            return Err(ACCESSIBILITY_ERROR.into());
+        }
+        _ => {
+            let _ = window.show();
+            return Err("原目标窗口已关闭".into());
+        }
+    }
+
+    let mut ready = false;
+    for attempt in 0..20 {
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        if sequence() != expected {
+            let _ = window.show();
+            return Err("剪贴板内容已发生变化".into());
+        }
+        match unsafe { wt_clip_is_ready(target.0 .0, attempt == 6) } {
+            1 => {
+                ready = true;
+                break;
+            }
+            -1 => {
+                let _ = window.show();
+                return Err("原目标窗口已关闭或缺少辅助功能权限".into());
+            }
+            _ => {}
+        }
+    }
+    if !ready {
+        let _ = window.show();
+        return Err("未能切回原窗口焦点或修饰键尚未松开".into());
+    }
+
+    // 留出短暂事件循环时间，确保目标应用完成窗口聚焦并恢复输入框光标。
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    if sequence() != expected || !unsafe { wt_clip_paste(target.0 .0) } {
+        let _ = window.show();
+        return Err("窗口焦点发生变化，或系统阻止了自动粘贴".into());
+    }
+    Ok(())
 }
 
 pub fn drag_native(window: &WebviewWindow, data: DragData) -> AppResult<()> {

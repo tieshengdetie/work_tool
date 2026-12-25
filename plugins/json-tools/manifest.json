@@ -1,7 +1,7 @@
 {
   "id": "json-tools",
   "name": "JSON 工具",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "minimumSdk": "1.0.0",
   "description": "格式化、校验并查看 JSON 结构",
   "category": "开发工具",

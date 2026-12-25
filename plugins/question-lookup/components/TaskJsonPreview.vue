@@ -30,7 +30,7 @@ onUnmounted(reset)
 <template>
   <section class="task-json card" :aria-label="title">
     <div class="json-toolbar"><span>{{ title }}</span><button class="text-button" @click="copy"><Check v-if="copied" :size="14" /><Copy v-else :size="14" />{{ copied ? '已复制' : '复制 JSON' }}</button></div>
-    <div class="json-content"><JsonTree :value="value" wrap @preview="image" @leave="preview = null" /></div>
+    <div class="json-content"><JsonTree :value="value" wrap @preview="image" @leave="preview = null" @copy-error="error = $event" /></div>
     <p v-if="error" class="copy-error" role="alert">{{ error }}</p>
     <JsonImagePreview v-if="preview && active" :key="preview.url" :url="preview.url" :x="preview.x" :y="preview.y" />
   </section>

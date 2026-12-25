@@ -24,6 +24,12 @@ pub fn is_floating_clipboard(app: &AppHandle, label: &str) -> bool {
     })
 }
 
+pub fn is_clipboard_window(app: &AppHandle, label: &str) -> bool {
+    app.state::<Runtimes>().instances.lock().unwrap().get(label).is_some_and(|item| {
+        item.package.manifest.id == crate::clipboard::ID
+    })
+}
+
 pub fn accepts_workspace_paste(runtimes: &Runtimes, label: &str) -> bool {
     runtimes.instances.lock().unwrap().get(label).is_some_and(|item| {
         item.package.official && item.package.manifest.id != crate::clipboard::ID

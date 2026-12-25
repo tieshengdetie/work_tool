@@ -126,8 +126,12 @@ pub fn run() {
             match event {
                 tauri::WindowEvent::Focused(active) => {
                     let _ = window.emit("window:activity", *active);
-                    if *active && runtime::is_floating_clipboard(window.app_handle(), window.label()) {
-                        clipboard::floating_focused(window.app_handle(), window.label());
+                    if *active {
+                        if runtime::is_clipboard_window(window.app_handle(), window.label()) {
+                            clipboard::floating_focused(window.app_handle(), window.label());
+                        } else if runtime::accepts_workspace_paste(&window.state(), window.label()) {
+                            clipboard::workspace_focused(window.app_handle(), window.label());
+                        }
                     }
                 }
                 tauri::WindowEvent::Resized(size) if size.width == 0 || size.height == 0 => {

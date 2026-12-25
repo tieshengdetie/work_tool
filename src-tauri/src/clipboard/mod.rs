@@ -66,7 +66,7 @@ pub struct Service {
     data: Mutex<ClipboardState>,
     launcher_target: Mutex<Option<PasteTarget>>,
     recent_target: Mutex<Option<(Instant, native::Target)>>,
-    targets: Mutex<HashMap<String, PasteTarget>>,
+    targets: Mutex<HashMap<String, (Instant, PasteTarget)>>,
     workspace_pastes: Mutex<HashMap<String, (String, tokio::sync::oneshot::Sender<bool>)>>,
     geometry_revision: AtomicU64,
     last_double_tap: Mutex<Option<Instant>>,
@@ -136,23 +136,51 @@ pub fn remember_launcher(app: &AppHandle, from_floating_button: bool) {
     }
 }
 
-fn recent_target(app: &AppHandle) -> Option<native::Target> {
+fn recent_target_entry(app: &AppHandle) -> Option<(Instant, native::Target)> {
     app.state::<Service>()
         .recent_target
         .lock()
         .unwrap()
         .as_ref()
-        .filter(|(at, _)| at.elapsed() <= Duration::from_millis(700))
-        .map(|(_, target)| target.clone())
+        .filter(|(at, _)| at.elapsed() <= Duration::from_millis(1500))
+        .cloned()
+}
+
+fn recent_target(app: &AppHandle) -> Option<native::Target> {
+    recent_target_entry(app).map(|(_, target)| target)
 }
 
 pub fn floating_focused(app: &AppHandle, label: &str) {
-    if let Some(target) = recent_target(app) {
+    let now = Instant::now();
+    let candidate = recent_target_entry(app).or_else(|| {
+        native::last_external_target()
+            .and_then(|(age, target)| now.checked_sub(age).map(|at| (at, target)))
+    });
+    if let Some((captured_at, target)) = candidate {
         let service = app.state::<Service>();
         let mut targets = service.targets.lock().unwrap();
-        if !matches!(targets.get(label), Some(PasteTarget::Workspace(_))) {
-            targets.insert(label.into(), PasteTarget::External(target));
+        let should_update = match targets.get(label) {
+            Some((bound_at, _)) if bound_at.elapsed() <= Duration::from_millis(120) => false,
+            Some((bound_at, PasteTarget::Workspace(_))) => {
+                captured_at > *bound_at && captured_at.duration_since(*bound_at) > Duration::from_millis(150)
+            }
+            _ => true,
+        };
+        if should_update {
+            targets.insert(label.into(), (now, PasteTarget::External(target)));
         }
+    }
+}
+
+pub fn workspace_focused(app: &AppHandle, label: &str) {
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    let now = Instant::now();
+    let service = app.state::<Service>();
+    let mut targets = service.targets.lock().unwrap();
+    for (_, entry) in targets.iter_mut() {
+        *entry = (now, PasteTarget::Workspace(window.clone()));
     }
 }
 
@@ -179,7 +207,7 @@ pub fn bind_target(window: &WebviewWindow, target: Option<PasteTarget>) {
     let service = window.state::<Service>();
     let mut targets = service.targets.lock().unwrap();
     if let Some(target) = target {
-        targets.insert(window.label().into(), target);
+        targets.insert(window.label().into(), (Instant::now(), target));
     } else {
         targets.remove(window.label());
     }
@@ -187,7 +215,7 @@ pub fn bind_target(window: &WebviewWindow, target: Option<PasteTarget>) {
 
 pub fn forget(app: &AppHandle, label: &str) {
     let service = app.state::<Service>();
-    service.targets.lock().unwrap().retain(|source, target| {
+    service.targets.lock().unwrap().retain(|source, (_, target)| {
         source != label
             && !matches!(target, PasteTarget::Workspace(window) if window.label() == label)
     });
@@ -393,6 +421,7 @@ fn store_bounds(service: &Service, bounds: Bounds) {
 }
 
 pub fn start(app: &AppHandle) {
+    native::init_observer();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if installed(&app) {
@@ -675,7 +704,7 @@ pub async fn request(
             .lock()
             .unwrap()
             .get(window.label())
-            .cloned();
+            .map(|(_, target)| target.clone());
         let handle = app.clone();
         let clipboard_content = content.clone();
         let sequence = tauri::async_runtime::spawn_blocking(move || {

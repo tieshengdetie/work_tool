@@ -5588,7 +5588,7 @@ dependencies = [
 
 [[package]]
 name = "worktool"
-version = "0.2.13"
+version = "0.2.16"
 dependencies = [
  "aes-gcm",
  "arboard",

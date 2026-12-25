@@ -11,16 +11,33 @@ mod platform;
 
 #[cfg(target_os = "macos")]
 pub(crate) use platform::read_png;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
+pub use platform::{capture_target, init_observer, last_external_target, sequence, Target};
+#[cfg(target_os = "macos")]
+use platform::{drag_native, paste_target};
+
+#[cfg(windows)]
 pub use platform::{capture_target, sequence, Target};
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(windows)]
 use platform::{drag_native, paste_native, restore_native};
+#[cfg(windows)]
+pub fn init_observer() {}
+#[cfg(windows)]
+pub fn last_external_target() -> Option<(std::time::Duration, Target)> {
+    None
+}
 
 #[cfg(not(any(windows, target_os = "macos")))]
 #[derive(Clone)]
 pub struct Target;
 #[cfg(not(any(windows, target_os = "macos")))]
+pub fn init_observer() {}
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn capture_target() -> Option<Target> {
+    None
+}
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn last_external_target() -> Option<(std::time::Duration, Target)> {
     None
 }
 #[cfg(not(any(windows, target_os = "macos")))]
@@ -46,18 +63,27 @@ pub enum DragData {
 }
 
 pub async fn paste(window: &WebviewWindow, target: Option<Target>, expected: i64) -> AppResult<()> {
-    let target = target.ok_or("找不到可验证的原窗口")?;
-    window.hide().map_err(|_| "无法收起剪贴板窗口")?;
-    if !restore_native(&target) {
-        let _ = window.show();
-        return Err("无法恢复原窗口焦点或缺少系统授权".into());
+    let target = target
+        .or_else(|| last_external_target().map(|(_, target)| target))
+        .ok_or("找不到可验证的原窗口")?;
+    #[cfg(target_os = "macos")]
+    {
+        paste_target(window, &target, expected).await
     }
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    if sequence() != expected || !paste_native(&target) {
-        let _ = window.show();
-        return Err("窗口焦点或剪贴板发生变化，或系统阻止了粘贴".into());
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.hide().map_err(|_| "无法收起剪贴板窗口")?;
+        if !restore_native(&target) {
+            let _ = window.show();
+            return Err("无法恢复原窗口焦点或缺少系统授权".into());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        if sequence() != expected || !paste_native(&target) {
+            let _ = window.show();
+            return Err("窗口焦点或剪贴板发生变化，或系统阻止了粘贴".into());
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 pub async fn drag(window: WebviewWindow, data: DragData) -> AppResult<()> {

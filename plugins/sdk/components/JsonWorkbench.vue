@@ -302,7 +302,7 @@ onUnmounted(() => {
     </div>
     <div class="workbench-body">
       <section v-if="showTree" ref="treePane" class="workbench-tree" aria-label="可折叠 JSON 编辑器" tabindex="-1">
-        <JsonTree ref="treeEditor" :key="treeKey" :value="tree" editable :search-matches="searchOpen ? results.byTarget : undefined" :current-match="currentMatch" @edit="editValue" @add="addField" @rename="renameField" @preview="showPreview" @leave="preview = null" />
+        <JsonTree ref="treeEditor" :key="treeKey" :value="tree" editable :search-matches="searchOpen ? results.byTarget : undefined" :current-match="currentMatch" @edit="editValue" @add="addField" @rename="renameField" @preview="showPreview" @leave="preview = null" @copy-error="error = $event" />
       </section>
       <section v-else class="source-pane" aria-label="JSON 源文本编辑">
         <div class="source-editor">
