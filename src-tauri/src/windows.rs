@@ -21,7 +21,19 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 #[cfg(target_os = "macos")]
 extern "C" {
     fn wt_set_application_icon(bytes: *const u8, length: usize);
+    fn wt_floating_attach(
+        ns_window: *mut std::ffi::c_void,
+        png_bytes: *const u8,
+        png_length: usize,
+        context: *mut std::ffi::c_void,
+        on_press: extern "C" fn(*mut std::ffi::c_void),
+        on_release: extern "C" fn(*mut std::ffi::c_void),
+        on_destroy: extern "C" fn(*mut std::ffi::c_void),
+    ) -> bool;
 }
+
+const WORKTOOL_MARK_PNG: &[u8] = include_bytes!("../../src/renderer/public/worktool.png");
+const TRAY_ICON_SIZE: u32 = 44;
 
 const LAUNCHER_WIDTH: f64 = 808.0;
 const LAUNCHER_HEIGHT: f64 = 468.0;
@@ -328,9 +340,89 @@ pub fn dismiss_launcher(app: &AppHandle) {
     // Keep the rendered launcher and its lists available for the next invocation.
     let _ = window.hide();
 }
+#[cfg(target_os = "macos")]
+extern "C" fn floating_native_press(context: *mut std::ffi::c_void) {
+    if context.is_null() {
+        return;
+    }
+    let app = unsafe { &*(context as *const AppHandle) };
+    if let Some(window) = app.get_window("floating") {
+        let _ = begin_floating_drag(app, &window);
+    }
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn floating_native_release(context: *mut std::ffi::c_void) {
+    if context.is_null() {
+        return;
+    }
+    let app = unsafe { &*(context as *const AppHandle) };
+    if let Some(window) = app.get_window("floating") {
+        if let Ok(Some(position)) = finish_floating_drag_sync(app, &window) {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                let _ = persist_floating_position(&handle, position).await;
+            });
+        }
+    }
+    activate_floating_button(app);
+}
+
+#[cfg(target_os = "macos")]
+extern "C" fn floating_native_destroy(context: *mut std::ffi::c_void) {
+    if !context.is_null() {
+        unsafe {
+            drop(Box::from_raw(context as *mut AppHandle));
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn build_floating_window(app: &AppHandle) -> tauri::Result<tauri::window::Window> {
+    let window = tauri::window::WindowBuilder::new(app, "floating")
+        .title("WorkTool")
+        .inner_size(64.0, 64.0)
+        .min_inner_size(64.0, 64.0)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .maximizable(false)
+        .shadow(false)
+        .focused(false)
+        .visible(false)
+        .visible_on_all_workspaces(true)
+        .build()?;
+    let ns_window = window.ns_window()?;
+    let context = Box::into_raw(Box::new(app.clone())) as *mut std::ffi::c_void;
+    let attached = unsafe {
+        wt_floating_attach(
+            ns_window,
+            WORKTOOL_MARK_PNG.as_ptr(),
+            WORKTOOL_MARK_PNG.len(),
+            context,
+            floating_native_press,
+            floating_native_release,
+            floating_native_destroy,
+        )
+    };
+    if !attached {
+        let _ = window.destroy();
+        return Err(std::io::Error::other("无法初始化原生悬浮按钮").into());
+    }
+    Ok(window)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn build_floating_window(app: &AppHandle) -> tauri::Result<tauri::window::Window> {
+    build(app, "floating", "view=floating", true)?;
+    app.get_window("floating").ok_or(tauri::Error::WindowNotFound)
+}
+
 pub fn set_floating(app: &AppHandle, preferences: &LocalPreferences) -> tauri::Result<()> {
     if !preferences.floating {
-        if let Some(window) = app.get_webview_window("floating") {
+        if let Some(window) = app.get_window("floating") {
             let state = app.state::<WindowState>();
             state.snap_generation.fetch_add(1, Ordering::Relaxed);
             *state.drag.lock().unwrap() = None;
@@ -338,10 +430,10 @@ pub fn set_floating(app: &AppHandle, preferences: &LocalPreferences) -> tauri::R
         }
         return Ok(());
     }
-    if let Some(window) = app.get_webview_window("floating") {
+    if let Some(window) = app.get_window("floating") {
         return window.show();
     }
-    let floating = build(app, "floating", "view=floating", true)?;
+    let floating = build_floating_window(app)?;
     floating.set_size(LogicalSize::new(64.0, 64.0))?;
     if let Some(position) = &preferences.position {
         floating.set_position(PhysicalPosition::new(position.x, position.y))?;
@@ -422,18 +514,8 @@ pub fn set_shortcut_recording(
         .store(active, Ordering::Relaxed);
     Ok(())
 }
-// Match the circular viewport in .wt-symbol. Blend the outer pixel for smooth edges.
 fn round_mark() -> image::ImageResult<image::RgbaImage> {
-    let source = image::load_from_memory(include_bytes!("../../src/renderer/public/worktool.jpg"))?;
-    let mut mark = source.crop_imm(160, 160, 704, 704).to_rgba8();
-    let radius = mark.width() as f32 / 2.0;
-    for (x, y, pixel) in mark.enumerate_pixels_mut() {
-        let dx = x as f32 + 0.5 - radius;
-        let dy = y as f32 + 0.5 - radius;
-        let coverage = (radius + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0);
-        pixel[3] = (coverage * 255.0).round() as u8;
-    }
-    Ok(mark)
+    Ok(image::load_from_memory_with_format(WORKTOOL_MARK_PNG, image::ImageFormat::Png)?.into_rgba8())
 }
 
 pub fn setup(
@@ -442,11 +524,8 @@ pub fn setup(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mark = round_mark()?;
     #[cfg(target_os = "macos")]
-    {
-        let mut png = std::io::Cursor::new(Vec::new());
-        mark.write_to(&mut png, image::ImageFormat::Png)?;
-        let bytes = png.into_inner();
-        unsafe { wt_set_application_icon(bytes.as_ptr(), bytes.len()) };
+    unsafe {
+        wt_set_application_icon(WORKTOOL_MARK_PNG.as_ptr(), WORKTOOL_MARK_PNG.len());
     }
     app.manage(WindowState::default());
     app.manage(ShortcutTap::default());
@@ -461,7 +540,14 @@ pub fn setup(
     let settings = MenuItem::with_id(app, "settings", "管理中心", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出桌面工具", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &settings, &quit])?;
-    let icon = Image::new(mark.as_raw(), mark.width(), mark.height());
+    let tray_mark = image::imageops::resize(
+        &mark,
+        TRAY_ICON_SIZE,
+        TRAY_ICON_SIZE,
+        image::imageops::FilterType::Triangle,
+    );
+    drop(mark);
+    let icon = Image::new(tray_mark.as_raw(), tray_mark.width(), tray_mark.height());
     TrayIconBuilder::new()
         .icon(icon)
         .tooltip("桌面工具")
@@ -528,20 +614,24 @@ pub fn window_activity(window: WebviewWindow) -> bool {
         && !window.is_minimized().unwrap_or(true)
         && window.is_focused().unwrap_or(false)
 }
-#[tauri::command]
-pub async fn toggle_panel(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
-    if window.label() != "floating" {
-        return Err("不允许的窗口操作".into());
-    }
+fn activate_floating_button(app: &AppHandle) {
     if app
         .state::<WindowState>()
         .suppress_click
         .swap(false, Ordering::Relaxed)
     {
-        return Ok(());
+        return;
     }
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || show_launcher_now(&handle, true));
+}
+
+#[tauri::command]
+pub async fn toggle_panel(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "floating" {
+        return Err("不允许的窗口操作".into());
+    }
+    activate_floating_button(&app);
     Ok(())
 }
 #[tauri::command]
@@ -574,7 +664,7 @@ pub async fn launch_application(
     dismiss_launcher(&app);
     Ok(())
 }
-fn screens(window: &WebviewWindow) -> tauri::Result<Vec<Screen>> {
+fn screens(window: &tauri::window::Window) -> tauri::Result<Vec<Screen>> {
     Ok(window
         .available_monitors()?
         .iter()
@@ -601,7 +691,7 @@ fn screens(window: &WebviewWindow) -> tauri::Result<Vec<Screen>> {
 
 // The caller holds the drag lock, so an old tick cannot undo the final snap.
 fn move_drag(
-    window: &WebviewWindow,
+    window: &tauri::window::Window,
     state: &WindowState,
     session: &mut DragSession,
 ) -> tauri::Result<()> {
@@ -620,15 +710,11 @@ fn move_drag(
     Ok(())
 }
 
-#[tauri::command]
-pub async fn drag_start(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
-    if window.label() != "floating" {
-        return Err("不允许的窗口操作".into());
-    }
+fn begin_floating_drag(app: &AppHandle, window: &tauri::window::Window) -> AppResult<()> {
     let cursor = window.cursor_position().map_err(|_| "无法读取鼠标位置")?;
     let origin = window.outer_position().map_err(|_| "无法读取窗口位置")?;
     let size = window.outer_size().map_err(|_| "无法读取窗口大小")?;
-    let screens = screens(&window).map_err(|_| "无法读取显示器信息")?;
+    let screens = screens(window).map_err(|_| "无法读取显示器信息")?;
     let state = app.state::<WindowState>();
     let id = {
         let mut drag = state.drag.lock().unwrap();
@@ -649,6 +735,8 @@ pub async fn drag_start(app: AppHandle, window: WebviewWindow) -> AppResult<()> 
         id
     };
     state.suppress_click.store(false, Ordering::Relaxed);
+    let app = app.clone();
+    let window = window.clone();
     std::thread::spawn(move || {
         let started = std::time::Instant::now();
         loop {
@@ -669,37 +757,60 @@ pub async fn drag_start(app: AppHandle, window: WebviewWindow) -> AppResult<()> 
     });
     Ok(())
 }
-#[tauri::command]
-pub async fn drag_end(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
-    if window.label() != "floating" {
-        return Err("不允许的窗口操作".into());
-    }
-    let position = {
-        let state = app.state::<WindowState>();
-        let mut drag = state.drag.lock().unwrap();
-        let Some(mut session) = drag.take() else {
-            return Ok(());
-        };
-        // Sample release too, including a drag shorter than one polling interval.
-        if let Ok(current) = screens(&window) {
-            session.screens = current;
-        }
-        let _ = move_drag(&window, &state, &mut session);
-        state.suppress_click.store(session.moved, Ordering::Relaxed);
-        snap_locked(&app, &state).map_err(|_| "无法调整悬浮按钮位置")?
+
+fn finish_floating_drag_sync(
+    app: &AppHandle,
+    window: &tauri::window::Window,
+) -> AppResult<Option<Position>> {
+    let state = app.state::<WindowState>();
+    let mut drag = state.drag.lock().unwrap();
+    let Some(mut session) = drag.take() else {
+        return Ok(None);
     };
+    // Sample release too, including a drag shorter than one polling interval.
+    if let Ok(current) = screens(window) {
+        session.screens = current;
+    }
+    let _ = move_drag(window, &state, &mut session);
+    state.suppress_click.store(session.moved, Ordering::Relaxed);
+    snap_locked(app, &state)
+        .map(Some)
+        .map_err(|_| "无法调整悬浮按钮位置".into())
+}
+
+async fn persist_floating_position(app: &AppHandle, position: Position) -> AppResult<()> {
     let context = app.state::<AppContext>();
     let mut local = context.local.lock().await;
     let mut preferences = local.preferences();
     preferences.position = Some(position);
     local.set_preferences(preferences)
 }
+
+#[tauri::command]
+pub async fn drag_start(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "floating" {
+        return Err("不允许的窗口操作".into());
+    }
+    let floating = app.get_window("floating").ok_or("找不到悬浮按钮窗口")?;
+    begin_floating_drag(&app, &floating)
+}
+#[tauri::command]
+pub async fn drag_end(app: AppHandle, window: WebviewWindow) -> AppResult<()> {
+    if window.label() != "floating" {
+        return Err("不允许的窗口操作".into());
+    }
+    let floating = app.get_window("floating").ok_or("找不到悬浮按钮窗口")?;
+    let Some(position) = finish_floating_drag_sync(&app, &floating)? else {
+        return Ok(());
+    };
+    persist_floating_position(&app, position).await
+}
 fn snap(app: &AppHandle) -> tauri::Result<Position> {
     let state = app.state::<WindowState>();
     let drag = state.drag.lock().unwrap();
     if drag.is_some() {
         let position = app
-            .get_webview_window("floating")
+            .get_window("floating")
             .ok_or(tauri::Error::WindowNotFound)?
             .outer_position()?;
         return Ok(Position {
@@ -711,7 +822,7 @@ fn snap(app: &AppHandle) -> tauri::Result<Position> {
 }
 fn snap_locked(app: &AppHandle, state: &WindowState) -> tauri::Result<Position> {
     let window = app
-        .get_webview_window("floating")
+        .get_window("floating")
         .ok_or(tauri::Error::WindowNotFound)?;
     let position = window.outer_position()?;
     let size = window.outer_size()?;

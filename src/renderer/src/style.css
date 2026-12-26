@@ -9,8 +9,7 @@ body { overflow: hidden; }
   height: 32px;
   border-radius: 50%;
   pointer-events: none;
-  /* Show the central 704px of the 1024px artwork, inside the white margin. */
-  background: url('/worktool.jpg') center / 145.455% no-repeat;
+  background: url('/worktool.png') center / 100% 100% no-repeat;
 }
 .quiet { color: var(--text-muted); padding: 12px 0; font-size: 13px; }
 .status-error { color: var(--rose); overflow-wrap: anywhere; }

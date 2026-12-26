@@ -8,6 +8,10 @@
 
 void wt_set_application_icon(const uint8_t *bytes, size_t length) {
     @autoreleasepool {
+        // 打包后的 .app 已通过 Info.plist 的 CFBundleIconFile 加载内置 icon.icns，避免重复解码驻留。
+        if ([NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleIconFile"] != nil) {
+            return;
+        }
         NSData *data = [NSData dataWithBytes:bytes length:length];
         NSImage *image = [[NSImage alloc] initWithData:data];
         if (!image) return;

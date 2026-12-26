@@ -1,5 +1,5 @@
 use super::{AppResult, InstalledApp, ICON_SIZE};
-use objc2::{rc::autoreleasepool, AnyThread};
+use objc2::{rc::autoreleasepool, runtime::AnyObject, AnyThread};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace,
     NSGraphicsContext, NSImageInterpolation, NSWorkspace,
@@ -70,37 +70,70 @@ fn is_app(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
 }
 
+#[allow(deprecated)]
+fn load_info_plist(path: &Path) -> Option<objc2::rc::Retained<NSDictionary<NSString, AnyObject>>> {
+    let plist_path = [
+        path.join("Contents/Info.plist"),
+        path.join("Info.plist"),
+        path.join("WrappedBundle/Info.plist"),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())?;
+    let location = NSString::from_str(plist_path.to_str()?);
+    unsafe { NSDictionary::<NSString, AnyObject>::dictionaryWithContentsOfFile(&location) }
+}
+
 fn read_bundle(path: &Path, files: &NSFileManager) -> Option<InstalledApp> {
-    let location = NSString::from_str(path.to_str()?);
-    let bundle = NSBundle::bundleWithPath(&location)?;
-    let bundle_id = bundle.bundleIdentifier()?.to_string();
-    let bundle_name = |key: &str| {
-        bundle
-            .objectForInfoDictionaryKey(&NSString::from_str(key))?
-            .downcast::<NSString>()
-            .ok()
-            .map(|text| text.to_string())
-    };
-    let stem = path.file_stem()?.to_str()?.to_owned();
-    let display = files.displayNameAtPath(&location).to_string();
-    let display = if is_app(Path::new(&display)) {
-        Path::new(&display).file_stem()?.to_str()?.to_owned()
-    } else {
-        display
-    };
-    let manifest_name = bundle_name("CFBundleDisplayName");
-    let name = match manifest_name.as_deref() {
-        Some(localized) if display == stem && !localized.trim().is_empty() => localized.to_owned(),
-        _ => display,
-    };
-    let mut aliases = vec![stem];
-    if let Some(alias) = system_alias(&bundle_id) {
-        aliases.push(alias.to_owned());
-    }
-    aliases.push(bundle_id);
-    aliases.extend(manifest_name);
-    aliases.extend(bundle_name("CFBundleName"));
-    Some(InstalledApp::new(path.to_str()?.to_owned(), name, aliases))
+    autoreleasepool(|_| {
+        let location = NSString::from_str(path.to_str()?);
+        // 直接解析 Info.plist 并在自动释放池末尾立即回收，避免 NSBundle 全局表永久驻留所有应用元数据。
+        let (bundle_id, manifest_name, cf_bundle_name) = if let Some(info) = load_info_plist(path) {
+            let get_str = |key: &str| -> Option<String> {
+                info.objectForKey(&NSString::from_str(key))?
+                    .downcast::<NSString>()
+                    .ok()
+                    .map(|text| text.to_string())
+            };
+            let id = get_str("CFBundleIdentifier").filter(|id| !id.trim().is_empty())?;
+            (id, get_str("CFBundleDisplayName"), get_str("CFBundleName"))
+        } else {
+            let bundle = NSBundle::bundleWithPath(&location)?;
+            let id = bundle.bundleIdentifier()?.to_string();
+            let bundle_name = |key: &str| {
+                bundle
+                    .objectForInfoDictionaryKey(&NSString::from_str(key))?
+                    .downcast::<NSString>()
+                    .ok()
+                    .map(|text| text.to_string())
+            };
+            (
+                id,
+                bundle_name("CFBundleDisplayName"),
+                bundle_name("CFBundleName"),
+            )
+        };
+        let stem = path.file_stem()?.to_str()?.to_owned();
+        let display = files.displayNameAtPath(&location).to_string();
+        let display = if is_app(Path::new(&display)) {
+            Path::new(&display).file_stem()?.to_str()?.to_owned()
+        } else {
+            display
+        };
+        let name = match manifest_name.as_deref() {
+            Some(localized) if display == stem && !localized.trim().is_empty() => {
+                localized.to_owned()
+            }
+            _ => display,
+        };
+        let mut aliases = vec![stem];
+        if let Some(alias) = system_alias(&bundle_id) {
+            aliases.push(alias.to_owned());
+        }
+        aliases.push(bundle_id);
+        aliases.extend(manifest_name);
+        aliases.extend(cf_bundle_name);
+        Some(InstalledApp::new(path.to_str()?.to_owned(), name, aliases))
+    })
 }
 
 // Some built-in apps expose only an English bundle name even in a Chinese session.

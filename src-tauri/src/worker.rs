@@ -49,11 +49,9 @@ impl Workers {
         args: Value,
     ) -> AppResult<Value> {
         let id = &package.manifest.id;
-        let binary = package
-            .worker
-            .as_ref()
-            .filter(|_| package.official)
-            .ok_or("缺少已验证的工作进程")?;
+        if !package.official || !package.has_worker() {
+            return Err("缺少已验证的工作进程".into());
+        }
         let payload =
             serde_json::to_vec(&json!({ "version": 1, "operation": operation, "args": args }))
                 .map_err(|_| "无法编码工作进程请求")?;
@@ -69,7 +67,8 @@ impl Workers {
             .as_ref()
             .is_none_or(|process| process.release != package.digest)
         {
-            *current = Some(Process::start(&self.directory, binary, package.digest)?);
+            let binary = package.worker_binary()?;
+            *current = Some(Process::start(&self.directory, &binary, package.digest)?);
         }
         let process = current.as_mut().unwrap();
         let deadline = if operation == "machine_judge" {

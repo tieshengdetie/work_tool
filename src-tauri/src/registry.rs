@@ -4,6 +4,7 @@ use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::{Read, Write},
@@ -16,7 +17,14 @@ const QUESTION_ENDPOINTS_VERSION: Version = Version::new(1, 1, 0);
 const SDK: Version = Version::new(1, 0, 0);
 const MAX_PACKAGE: u64 = 24 * 1024 * 1024;
 pub const MAX_INPUT: usize = 1024 * 1024;
-const OFFICIAL: &[&[u8]] = include!(concat!(env!("OUT_DIR"), "/official.rs"));
+struct BundledOfficial {
+    manifest: &'static str,
+    icon: &'static str,
+    digest: [u8; 32],
+    raw: &'static [u8],
+}
+
+const OFFICIAL: &[BundledOfficial] = include!(concat!(env!("OUT_DIR"), "/official.rs"));
 pub(crate) const RETIRED_WORKSPACE_CHECK_ID: &str = "workspace-check";
 
 fn check_retired(id: &str) -> AppResult<()> {
@@ -141,26 +149,38 @@ fn image_url_matches(text: &str) -> bool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Envelope {
+struct Envelope<'a> {
     format: u32,
-    files: BTreeMap<String, EncodedFile>,
-    signature: Option<String>,
+    #[serde(borrow)]
+    files: BTreeMap<Cow<'a, str>, EncodedFile<'a>>,
+    #[serde(borrow)]
+    signature: Option<Cow<'a, str>>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EncodedFile {
-    sha256: String,
-    data: String,
+struct EncodedFile<'a> {
+    #[serde(borrow)]
+    sha256: Cow<'a, str>,
+    #[serde(borrow)]
+    data: Cow<'a, str>,
+}
+
+enum PayloadSource {
+    Bundled(&'static [u8]),
+    Release(PathBuf),
+    Memory {
+        script: Vec<u8>,
+        style: Vec<u8>,
+        worker: Option<Vec<u8>>,
+    },
 }
 
 pub struct Package {
     pub manifest: Manifest,
     pub official: bool,
-    pub script: Vec<u8>,
-    pub style: Vec<u8>,
     icon: String,
-    pub worker: Option<Vec<u8>>,
     pub digest: [u8; 32],
+    payload: Mutex<PayloadSource>,
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -184,29 +204,7 @@ fn valid_file(name: &str) -> bool {
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b".-_".contains(&c))
 }
-fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
-    if raw.len() as u64 > MAX_PACKAGE {
-        return Err("插件包超过 24 MB".into());
-    }
-    let envelope: Envelope = serde_json::from_slice(raw).map_err(|_| "插件包格式无效")?;
-    if envelope.format != 1 || !(4..=5).contains(&envelope.files.len()) {
-        return Err("插件包格式或文件数量无效".into());
-    }
-    let official = official || OFFICIAL.contains(&raw) || trusted_signature(&envelope)?;
-    let mut files = BTreeMap::new();
-    for (name, file) in envelope.files {
-        if !valid_file(&name) {
-            return Err("插件包含无效的资源路径".into());
-        }
-        let bytes = STANDARD.decode(file.data).map_err(|_| "插件资源编码无效")?;
-        if format!("{:x}", Sha256::digest(&bytes)) != file.sha256 {
-            return Err(format!("插件资源校验失败：{name}"));
-        }
-        files.insert(name, bytes);
-    }
-    let manifest: Manifest =
-        serde_json::from_slice(&files.remove("manifest.json").ok_or("缺少 manifest.json")?)
-            .map_err(|e| format!("清单字段无效：{e}"))?;
+fn validate_manifest(manifest: &Manifest, official: bool) -> AppResult<()> {
     if !valid_id(&manifest.id)
         || !display_text(&manifest.name, 48)
         || !display_text(&manifest.description, 200)
@@ -252,6 +250,70 @@ fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
             return Err(format!("当前来源不能申请权限：{permission}"));
         }
     }
+    if let Some(worker) = &manifest.worker {
+        if !official || worker.protocol != 1 || worker.target != env!("WORKTOOL_TARGET") {
+            return Err("工作进程需要可信签名和当前系统架构".into());
+        }
+    }
+    Ok(())
+}
+
+fn load_bundled_metadata(bundled: &BundledOfficial) -> AppResult<Package> {
+    let manifest: Manifest = serde_json::from_str(bundled.manifest)
+        .map_err(|e| format!("清单字段无效：{e}"))?;
+    validate_manifest(&manifest, true)?;
+    Ok(Package {
+        manifest,
+        official: true,
+        icon: bundled.icon.to_owned(),
+        digest: bundled.digest,
+        payload: Mutex::new(PayloadSource::Bundled(bundled.raw)),
+    })
+}
+
+fn decode_envelope_file(envelope: &Envelope<'_>, name: &str) -> AppResult<Vec<u8>> {
+    let file = envelope
+        .files
+        .get(name)
+        .ok_or_else(|| format!("缺少插件资源：{name}"))?;
+    let bytes = STANDARD
+        .decode(file.data.as_ref())
+        .map_err(|_| "插件资源编码无效")?;
+    if format!("{:x}", Sha256::digest(&bytes)) != file.sha256.as_ref() {
+        return Err(format!("插件资源校验失败：{name}"));
+    }
+    Ok(bytes)
+}
+
+fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
+    if raw.len() as u64 > MAX_PACKAGE {
+        return Err("插件包超过 24 MB".into());
+    }
+    let digest: [u8; 32] = Sha256::digest(raw).into();
+    let envelope: Envelope = serde_json::from_slice(raw).map_err(|_| "插件包格式无效")?;
+    if envelope.format != 1 || !(4..=5).contains(&envelope.files.len()) {
+        return Err("插件包格式或文件数量无效".into());
+    }
+    let official = official
+        || OFFICIAL.iter().any(|item| item.digest == digest)
+        || trusted_signature(&envelope)?;
+    let mut files = BTreeMap::new();
+    for (name, file) in envelope.files {
+        if !valid_file(&name) {
+            return Err("插件包含无效的资源路径".into());
+        }
+        let bytes = STANDARD
+            .decode(file.data.as_ref())
+            .map_err(|_| "插件资源编码无效")?;
+        if format!("{:x}", Sha256::digest(&bytes)) != file.sha256.as_ref() {
+            return Err(format!("插件资源校验失败：{name}"));
+        }
+        files.insert(name.into_owned(), bytes);
+    }
+    let manifest: Manifest =
+        serde_json::from_slice(&files.remove("manifest.json").ok_or("缺少 manifest.json")?)
+            .map_err(|e| format!("清单字段无效：{e}"))?;
+    validate_manifest(&manifest, official)?;
     let script = files.remove(&manifest.entry).ok_or("缺少脚本入口")?;
     let style = files.remove(&manifest.style).ok_or("缺少样式文件")?;
     let icon = files.remove(&manifest.icon).ok_or("缺少插件图标")?;
@@ -270,9 +332,6 @@ fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
         return Err("插件脚本、样式或 PNG 图标无效".into());
     }
     let worker = if let Some(worker) = &manifest.worker {
-        if !official || worker.protocol != 1 || worker.target != env!("WORKTOOL_TARGET") {
-            return Err("工作进程需要可信签名和当前系统架构".into());
-        }
         let bytes = files.remove(&worker.entry).ok_or("缺少平台工作进程")?;
         if bytes.is_empty() {
             return Err("平台工作进程为空".into());
@@ -287,15 +346,17 @@ fn unpack(raw: &[u8], official: bool) -> AppResult<Package> {
     Ok(Package {
         manifest,
         official,
-        script,
-        style,
-        worker,
         icon: format!("data:image/png;base64,{}", STANDARD.encode(icon)),
-        digest: Sha256::digest(raw).into(),
+        digest,
+        payload: Mutex::new(PayloadSource::Memory {
+            script,
+            style,
+            worker,
+        }),
     })
 }
 
-fn trusted_signature(envelope: &Envelope) -> AppResult<bool> {
+fn trusted_signature(envelope: &Envelope<'_>) -> AppResult<bool> {
     let Some(signature) = &envelope.signature else {
         return Ok(false);
     };
@@ -303,7 +364,9 @@ fn trusted_signature(envelope: &Envelope) -> AppResult<bool> {
         return Err("本机宿主未配置插件签名公钥".into());
     };
     let public_key = STANDARD.decode(key).map_err(|_| "插件签名公钥格式无效")?;
-    let signature = STANDARD.decode(signature).map_err(|_| "插件签名格式无效")?;
+    let signature = STANDARD
+        .decode(signature.as_ref())
+        .map_err(|_| "插件签名格式无效")?;
     let mut message = "worktool-plugin-v1\n".to_owned();
     for (name, file) in &envelope.files {
         if !valid_file(name) || !valid_digest(&file.sha256) {
@@ -351,6 +414,71 @@ impl Package {
     pub fn icon_url(&self) -> String {
         self.icon.clone()
     }
+    pub fn has_worker(&self) -> bool {
+        self.manifest.worker.is_some()
+    }
+    fn bind_release(&self, path: PathBuf) {
+        *self.payload.lock().unwrap() = PayloadSource::Release(path);
+    }
+    fn load_raw_envelope<'a>(&self, raw: &'a [u8]) -> AppResult<Envelope<'a>> {
+        if <[u8; 32]>::from(Sha256::digest(raw)) != self.digest {
+            return Err("插件包摘要校验失败".into());
+        }
+        serde_json::from_slice(raw).map_err(|_| "插件包格式无效".into())
+    }
+    pub fn web_assets(&self) -> AppResult<(String, String)> {
+        let guard = self.payload.lock().unwrap();
+        let (script, style) = match &*guard {
+            PayloadSource::Memory { script, style, .. } => (script.clone(), style.clone()),
+            PayloadSource::Bundled(raw) => {
+                let envelope = self.load_raw_envelope(raw)?;
+                (
+                    decode_envelope_file(&envelope, &self.manifest.entry)?,
+                    decode_envelope_file(&envelope, &self.manifest.style)?,
+                )
+            }
+            PayloadSource::Release(path) => {
+                let raw = read_raw(path)?;
+                let envelope = self.load_raw_envelope(&raw)?;
+                (
+                    decode_envelope_file(&envelope, &self.manifest.entry)?,
+                    decode_envelope_file(&envelope, &self.manifest.style)?,
+                )
+            }
+        };
+        let script = String::from_utf8(script).map_err(|_| "插件脚本编码无效")?;
+        let style = String::from_utf8(style).map_err(|_| "插件样式编码无效")?;
+        Ok((script, style))
+    }
+    pub fn worker_binary(&self) -> AppResult<Vec<u8>> {
+        if !self.official {
+            return Err("缺少已验证的工作进程".into());
+        }
+        let worker = self
+            .manifest
+            .worker
+            .as_ref()
+            .ok_or("缺少已验证的工作进程")?;
+        let guard = self.payload.lock().unwrap();
+        let bytes = match &*guard {
+            PayloadSource::Memory { worker, .. } => {
+                worker.clone().ok_or("缺少已验证的工作进程")?
+            }
+            PayloadSource::Bundled(raw) => {
+                let envelope = self.load_raw_envelope(raw)?;
+                decode_envelope_file(&envelope, &worker.entry)?
+            }
+            PayloadSource::Release(path) => {
+                let raw = read_raw(path)?;
+                let envelope = self.load_raw_envelope(&raw)?;
+                decode_envelope_file(&envelope, &worker.entry)?
+            }
+        };
+        if bytes.is_empty() {
+            return Err("平台工作进程为空".into());
+        }
+        Ok(bytes)
+    }
     fn listing(
         &self,
         installed: bool,
@@ -374,8 +502,8 @@ impl Registry {
         let dir = config.join("plugin-registry");
         fs::create_dir_all(dir.join("releases")).map_err(|e| e.to_string())?;
         let mut official = BTreeMap::new();
-        for bytes in OFFICIAL {
-            let pkg = Arc::new(unpack(bytes, true)?);
+        for bundled in OFFICIAL {
+            let pkg = Arc::new(load_bundled_metadata(bundled)?);
             if pkg.manifest.id == RETIRED_WORKSPACE_CHECK_ID {
                 continue;
             }
@@ -538,10 +666,9 @@ impl Registry {
         }
         let release = if let Some(raw) = raw {
             let digest = format_digest(&package.digest);
-            atomic_write(
-                &self.dir.join("releases").join(format!("{digest}.wtplugin")),
-                raw,
-            )?;
+            let release_path = self.dir.join("releases").join(format!("{digest}.wtplugin"));
+            atomic_write(&release_path, raw)?;
+            package.bind_release(release_path);
             digest
         } else {
             "bundled".into()
@@ -604,7 +731,9 @@ fn read_raw(path: &Path) -> AppResult<Vec<u8>> {
     Ok(bytes)
 }
 fn read_package(path: &Path, official: bool) -> AppResult<Package> {
-    unpack(&read_raw(path)?, official)
+    let package = unpack(&read_raw(path)?, official)?;
+    package.bind_release(path.to_path_buf());
+    Ok(package)
 }
 fn atomic_write(path: &Path, data: &[u8]) -> AppResult<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("无效的存储位置")?)
@@ -749,8 +878,9 @@ mod tests {
     fn build_package(id: &str, version: &str, permissions: &[&str]) -> Value {
         let builtin = OFFICIAL
             .iter()
-            .find(|raw| unpack(raw, true).unwrap().manifest.id == "json-tools")
-            .unwrap();
+            .find(|item| load_bundled_metadata(item).unwrap().manifest.id == "json-tools")
+            .unwrap()
+            .raw;
         let mut package: Value = serde_json::from_slice(builtin).unwrap();
         package.as_object_mut().unwrap().remove("signature");
         let manifest = &mut package["files"]["manifest.json"];
@@ -785,6 +915,8 @@ mod tests {
         );
         let (raw, package) = local(&build_package(id, "1.1.0", &["storage"]));
         registry.install(package, Some(&raw)).unwrap();
+        let (script, _) = registry.installed(id).unwrap().web_assets().unwrap();
+        assert!(!script.is_empty());
         registry.toggle(id, Some(false)).unwrap();
         let registry = Registry::open(directory.path()).unwrap();
         assert!(registry.installed(id).is_none());
@@ -911,6 +1043,9 @@ mod tests {
         assert!(package.manifest.permissions.contains("images.remote"));
         registry.install(package, None).unwrap();
         let package = registry.installed(id).unwrap();
+        let (script, style) = package.web_assets().unwrap();
+        assert!(!script.is_empty());
+        assert!(!style.is_empty());
         let rule = package.manifest.features[0].input.as_ref().unwrap();
         assert!(matches!(rule, InputRule::ImageUrl { .. }));
         let address = "https://example.com/photo.PNG?token=%2b+abc#view";

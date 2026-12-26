@@ -86,6 +86,7 @@ const stops: (() => void)[] = []
 let generation = 0
 let listRevision = 0
 let appsRevision = 0
+let appsFresh = false
 let catalogReady = Promise.resolve()
 let clipboardPending = false
 let allowAutoOpen = false
@@ -98,15 +99,27 @@ async function refreshApps() {
   try {
     const next = await installedApps.list()
     if (revision === appsRevision) {
-      appIcons.value = {}
+      appsFresh = true
+      const valid = new Set(next.map(item => item.id))
+      for (const id of Object.keys(appIcons.value)) {
+        if (!valid.has(id)) delete appIcons.value[id]
+      }
       localApps.value = next
     }
   } catch (failure) {
-    if (revision === appsRevision) appsError.value = reason(failure)
+    if (revision === appsRevision) {
+      appsFresh = false
+      appsError.value = reason(failure)
+    }
   } finally {
     if (revision === appsRevision) appsLoading.value = false
   }
 }
+watch(() => query.value.trim(), trimmed => {
+  if (trimmed && !appsFresh && !appsLoading.value) {
+    void refreshApps()
+  }
+})
 async function refresh() {
   const revision = ++listRevision
   catalogReady = packages.list().then(next => {
@@ -135,8 +148,9 @@ async function shown(firstOpen = false) {
   allowAutoOpen = true
   queuedEnter = false
   query.value = ''; suggested.value = ''; menu.value = undefined; selected.value = ''; error.value = ''
+  appsFresh = false
+  appsError.value = ''
   void refresh()
-  void refreshApps()
   if (firstOpen) await desktop.launcherReady()
   await nextTick()
   if (revision !== generation) return
@@ -268,7 +282,12 @@ function keydown(event: KeyboardEvent) {
 onMounted(() => {
   stops.push(
     desktop.onLauncherShown(() => void shown()),
-    desktop.onWindowActivity(active => { if (!active) cancelClipboard() }),
+    desktop.onWindowActivity(active => {
+      if (!active) {
+        cancelClipboard()
+        if (Object.keys(appIcons.value).length > 32) appIcons.value = {}
+      }
+    }),
     desktop.onChanged(() => void refresh()),
   )
   void shown(true)

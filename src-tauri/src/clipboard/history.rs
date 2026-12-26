@@ -96,6 +96,24 @@ impl PreferencePatch {
     }
 }
 
+mod base64_png {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+    use std::{borrow::Cow, sync::Arc};
+
+    pub fn serialize<S: Serializer>(bytes: &Arc<[u8]>, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(bytes.as_ref()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Arc<[u8]>, D::Error> {
+        let encoded = Cow::<'de, str>::deserialize(deserializer)?;
+        STANDARD
+            .decode(encoded.as_ref())
+            .map(Arc::<[u8]>::from)
+            .map_err(|_| D::Error::custom("invalid base64 png"))
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Content {
@@ -104,7 +122,8 @@ pub enum Content {
         characters: usize,
     },
     Image {
-        png: String,
+        #[serde(with = "base64_png")]
+        png: Arc<[u8]>,
         width: u32,
         height: u32,
     },
@@ -127,15 +146,7 @@ impl Content {
     fn bytes(&self) -> usize {
         match self {
             Self::Text { text, .. } => text.len(),
-            Self::Image { png, .. } => {
-                png.len() / 4 * 3
-                    - png
-                        .as_bytes()
-                        .iter()
-                        .rev()
-                        .take_while(|&&c| c == b'=')
-                        .count()
-            }
+            Self::Image { png, .. } => png.len(),
             Self::Files { paths } => paths.iter().map(|path| path.as_os_str().len() + 1).sum(),
         }
     }
@@ -144,7 +155,8 @@ impl Content {
         hash.update(self.kind());
         match self {
             Self::Text { text, .. } => hash.update(text),
-            Self::Image { png, .. } => hash.update(png),
+            // 保持与既有历史条目完全一致的 SHA-256 摘要，避免升级后重复记录同一张收藏图片。
+            Self::Image { png, .. } => hash.update(STANDARD.encode(png.as_ref())),
             Self::Files { paths } => {
                 for path in paths {
                     let path = path.as_os_str().as_encoded_bytes();
@@ -365,32 +377,43 @@ pub struct Vault {
     pub history: History,
 }
 impl Vault {
-    pub fn open(path: PathBuf, key_service: &str) -> AppResult<Self> {
+    pub fn open_with_cached_key(
+        path: PathBuf,
+        key_service: &str,
+        cached_key: Option<&Zeroizing<Vec<u8>>>,
+    ) -> AppResult<Self> {
         let stored = match fs::read(&path) {
             Ok(bytes) => Some(bytes),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err("无法读取剪贴板历史文件".into()),
         };
-        let entry =
-            keyring::Entry::new(key_service, "history-v1").map_err(|_| "无法打开系统凭据库")?;
-        let key = match entry.get_secret() {
-            Ok(key) => Zeroizing::new(key),
-            Err(keyring::Error::NoEntry) if stored.is_none() => {
-                let mut key = Zeroizing::new(vec![0; 32]);
-                OsRng.fill_bytes(&mut key);
-                entry
-                    .set_secret(&key)
-                    .map_err(|_| "无法保存剪贴板加密密钥")?;
-                key
+        let key = if let Some(cached) = cached_key {
+            cached.clone()
+        } else {
+            let entry = keyring::Entry::new(key_service, "history-v1")
+                .map_err(|_| "无法打开系统凭据库")?;
+            match entry.get_secret() {
+                Ok(key) => Zeroizing::new(key),
+                Err(keyring::Error::NoEntry) if stored.is_none() => {
+                    let mut key = Zeroizing::new(vec![0; 32]);
+                    OsRng.fill_bytes(&mut key);
+                    entry
+                        .set_secret(&key)
+                        .map_err(|_| "无法保存剪贴板加密密钥")?;
+                    key
+                }
+                Err(_) => return Err("无法取得剪贴板加密密钥，请检查系统凭据库授权".into()),
             }
-            Err(_) => return Err("无法取得剪贴板加密密钥，请检查系统凭据库授权".into()),
         };
-        let history = stored
-            .as_deref()
-            .map(|bytes| decode(&key, bytes))
-            .transpose()?
-            .unwrap_or_default();
+        let history = match stored {
+            Some(bytes) => decode_owned(&key, bytes)?,
+            None => History::default(),
+        };
         Ok(Self { path, key, history })
+    }
+
+    pub fn key(&self) -> &Zeroizing<Vec<u8>> {
+        &self.key
     }
 
     pub fn commit(&mut self, next: History) -> AppResult<()> {
@@ -419,25 +442,33 @@ fn encode(key: &[u8], history: &History) -> AppResult<Vec<u8>> {
     );
     Ok(bytes)
 }
-fn decode(key: &[u8], bytes: &[u8]) -> AppResult<History> {
-    let bytes = bytes
-        .strip_prefix(HEADER)
-        .filter(|bytes| bytes.len() >= 28)
-        .ok_or("剪贴板历史文件损坏")?;
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "剪贴板密钥无效")?;
-    let plain = Zeroizing::new(
-        cipher
-            .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
-            .map_err(|_| "剪贴板历史无法解密")?,
-    );
+fn decode_owned(key: &[u8], stored: Vec<u8>) -> AppResult<History> {
+    let plain = {
+        let bytes = stored
+            .strip_prefix(HEADER)
+            .filter(|bytes| bytes.len() >= 28)
+            .ok_or("剪贴板历史文件损坏")?;
+        let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| "剪贴板密钥无效")?;
+        Zeroizing::new(
+            cipher
+                .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
+                .map_err(|_| "剪贴板历史无法解密")?,
+        )
+    };
+    // 密文缓冲在反序列化 JSON 前立刻释放，降低峰值内存占用。
+    drop(stored);
     let history: History = serde_json::from_slice(&plain).map_err(|_| "剪贴板历史格式无效")?;
     history.preferences.validate()?;
     Ok(history)
 }
+#[cfg(test)]
+fn decode(key: &[u8], bytes: &[u8]) -> AppResult<History> {
+    decode_owned(key, bytes.to_vec())
+}
 
 pub fn image(bytes: Vec<u8>, width: u32, height: u32) -> Content {
     Content::Image {
-        png: STANDARD.encode(bytes),
+        png: Arc::from(bytes),
         width,
         height,
     }
@@ -474,6 +505,32 @@ mod tests {
         assert!(matches!(restored.preferences.enter, Action::Copy));
         assert!(matches!(restored.preferences.double_click, Action::Paste));
         assert_eq!(restored.list("all", "", 0)[0].title, "private-text");
+    }
+
+    #[test]
+    fn image_binary_storage_preserves_wire_format_and_legacy_digest() {
+        let raw_png = b"\x89PNG\r\n\x1a\nfake-png-payload".to_vec();
+        let mut history = History::default();
+        assert!(history.record(image(raw_png.clone(), 64, 32), 10));
+        history.entries[0].starred = true;
+        let expected_id = format!(
+            "{:x}",
+            Sha256::new()
+                .chain_update("image")
+                .chain_update(STANDARD.encode(&raw_png))
+                .finalize()
+        );
+        assert_eq!(history.entries[0].id, expected_id);
+
+        let sealed = encode(&[5; 32], &history).unwrap();
+        let restored = decode(&[5; 32], &sealed).unwrap();
+        assert_eq!(restored.entries.len(), 1);
+        assert_eq!(restored.entries[0].id, expected_id);
+        assert!(restored.entries[0].starred);
+        assert!(matches!(
+            restored.entries[0].content.as_ref(),
+            Content::Image { png, width: 64, height: 32 } if png.as_ref() == raw_png.as_slice()
+        ));
     }
 
     #[test]

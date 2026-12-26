@@ -60,8 +60,18 @@ pub(crate) struct DoubleTapSettings {
     pub floating: bool,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+struct CachedMeta {
+    vault_len: u64,
+    preferences: history::Preferences,
+    shortcuts: Shortcuts,
+    bounds: Option<Bounds>,
+}
+
 pub struct Service {
     path: PathBuf,
+    meta_path: PathBuf,
     key_service: String,
     data: Mutex<ClipboardState>,
     launcher_target: Mutex<Option<PasteTarget>>,
@@ -75,6 +85,8 @@ pub struct Service {
 #[derive(Default)]
 struct ClipboardState {
     vault: Option<Vault>,
+    cached_key: Option<zeroize::Zeroizing<Vec<u8>>>,
+    meta: Option<CachedMeta>,
     baseline: Option<i64>,
     own_write: Option<i64>,
     error: String,
@@ -83,10 +95,62 @@ struct ClipboardState {
     registered: HashMap<String, Shortcut>,
 }
 
+fn release_unused_heap() {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        extern "C" {
+            fn malloc_zone_pressure_relief(
+                zone: *mut std::ffi::c_void,
+                goal: usize,
+            ) -> usize;
+        }
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+impl ClipboardState {
+    fn sync_meta_from_vault(&mut self, vault_path: & std::path::Path, meta_path: &std::path::Path) {
+        if let Some(vault) = self.vault.as_ref() {
+            self.cached_key = Some(vault.key().clone());
+            let vault_len = std::fs::metadata(vault_path)
+                .map(|item| item.len())
+                .unwrap_or(0);
+            let meta = CachedMeta {
+                vault_len,
+                preferences: vault.history.preferences.clone(),
+                shortcuts: vault.history.shortcuts.clone(),
+                bounds: vault.history.bounds,
+            };
+            if vault_len > 0 {
+                if let Ok(encoded) = serde_json::to_vec(&meta) {
+                    if let Ok(staged) = crate::local::staged_file(meta_path, &encoded) {
+                        let _ = staged.persist(meta_path);
+                    }
+                }
+            }
+            self.meta = Some(meta);
+        }
+    }
+}
+
+fn has_open_clipboard_window(app: &AppHandle) -> bool {
+    app.webview_windows()
+        .keys()
+        .any(|label| runtime::is_clipboard_window(app, label))
+}
+
+fn evict_vault_if_idle(app: &AppHandle, service: &Service, data: &mut ClipboardState) {
+    data.sync_meta_from_vault(&service.path, &service.meta_path);
+    if !has_open_clipboard_window(app) && data.vault.take().is_some() {
+        release_unused_heap();
+    }
+}
+
 impl Service {
     pub fn new(directory: PathBuf, identifier: &str) -> Self {
         Self {
             path: directory.join("clipboard-history.enc"),
+            meta_path: directory.join("clipboard-meta.json"),
             key_service: format!("{identifier}.clipboard"),
             data: Mutex::new(ClipboardState::default()),
             launcher_target: Mutex::new(None),
@@ -99,9 +163,36 @@ impl Service {
     }
     fn vault<'a>(&self, data: &'a mut ClipboardState) -> AppResult<&'a mut Vault> {
         if data.vault.is_none() {
-            data.vault = Some(Vault::open(self.path.clone(), &self.key_service)?);
+            let vault = Vault::open_with_cached_key(
+                self.path.clone(),
+                &self.key_service,
+                data.cached_key.as_ref(),
+            )?;
+            data.vault = Some(vault);
+            data.sync_meta_from_vault(&self.path, &self.meta_path);
         }
         Ok(data.vault.as_mut().unwrap())
+    }
+    fn meta<'a>(&self, data: &'a mut ClipboardState) -> AppResult<&'a CachedMeta> {
+        if data.meta.is_none() {
+            let Ok(vault_stat) = std::fs::metadata(&self.path) else {
+                let _ = std::fs::remove_file(&self.meta_path);
+                data.meta = Some(CachedMeta::default());
+                return Ok(data.meta.as_ref().unwrap());
+            };
+            let loaded_sidecar = std::fs::read(&self.meta_path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<CachedMeta>(&bytes).ok())
+                .filter(|meta| {
+                    meta.vault_len == vault_stat.len() && meta.preferences.validate().is_ok()
+                });
+            if let Some(meta) = loaded_sidecar {
+                data.meta = Some(meta);
+            } else {
+                self.vault(data)?;
+            }
+        }
+        Ok(data.meta.as_ref().unwrap())
     }
 }
 
@@ -147,7 +238,13 @@ fn recent_target_entry(app: &AppHandle) -> Option<(Instant, native::Target)> {
 }
 
 fn recent_target(app: &AppHandle) -> Option<native::Target> {
-    recent_target_entry(app).map(|(_, target)| target)
+    recent_target_entry(app)
+        .map(|(_, target)| target)
+        .or_else(|| {
+            native::last_external_target()
+                .filter(|(age, _)| *age <= Duration::from_millis(1500))
+                .map(|(_, target)| target)
+        })
 }
 
 pub fn floating_focused(app: &AppHandle, label: &str) {
@@ -224,6 +321,8 @@ pub fn forget(app: &AppHandle, label: &str) {
         .lock()
         .unwrap()
         .retain(|_, (target, _)| target != label);
+    let mut data = service.data.lock().unwrap();
+    evict_vault_if_idle(app, &service, &mut data);
 }
 
 pub fn finish_workspace_paste(app: &AppHandle, label: &str, id: String, applied: bool) {
@@ -290,14 +389,11 @@ pub fn position_floating(window: &WebviewWindow) -> tauri::Result<()> {
     let area = monitor.work_area();
     let scale = monitor.scale_factor();
     let margin = (12.0 * scale).round() as u32;
-    let saved = window
-        .state::<Service>()
-        .data
-        .lock()
-        .unwrap()
-        .vault
-        .as_ref()
-        .and_then(|vault| vault.history.bounds);
+    let saved = {
+        let service = window.state::<Service>();
+        let mut data = service.data.lock().unwrap();
+        service.meta(&mut data).ok().and_then(|meta| meta.bounds)
+    };
     let wanted = saved
         .map(|bounds| PhysicalSize::new(bounds.width, bounds.height))
         .unwrap_or_else(|| tauri::LogicalSize::new(440.0, 565.0).to_physical::<u32>(scale));
@@ -418,6 +514,29 @@ fn store_bounds(service: &Service, bounds: Bounds) {
     let mut next = vault.history.clone();
     next.bounds = Some(bounds);
     let _ = vault.commit(next);
+    data.sync_meta_from_vault(&service.path, &service.meta_path);
+}
+
+fn should_capture_clipboard(app: &AppHandle) -> bool {
+    let service = app.state::<Service>();
+    let mut data = service.data.lock().unwrap();
+    let recording = data
+        .meta
+        .as_ref()
+        .is_some_and(|meta| meta.preferences.recording);
+    if !recording {
+        return false;
+    }
+    let sequence = native::sequence();
+    if sequence < 0 || data.baseline == Some(sequence) {
+        return false;
+    }
+    if data.baseline.is_none() || data.own_write == Some(sequence) {
+        data.baseline = Some(sequence);
+        data.own_write = None;
+        return false;
+    }
+    true
 }
 
 pub fn start(app: &AppHandle) {
@@ -441,16 +560,18 @@ pub fn start(app: &AppHandle) {
             if !installed(&app) {
                 continue;
             }
+            #[cfg(not(target_os = "macos"))]
+            if let Some(target) = native::capture_target() {
+                *app.state::<Service>().recent_target.lock().unwrap() =
+                    Some((Instant::now(), target));
+            }
+            if !should_capture_clipboard(&app) {
+                continue;
+            }
             let handle = app.clone();
-            if tauri::async_runtime::spawn_blocking(move || {
-                if let Some(target) = native::capture_target() {
-                    *handle.state::<Service>().recent_target.lock().unwrap() =
-                        Some((Instant::now(), target));
-                }
-                capture(&handle)
-            })
-            .await
-            .unwrap_or(false)
+            if tauri::async_runtime::spawn_blocking(move || capture(&handle))
+                .await
+                .unwrap_or(false)
             {
                 changed(&app);
             }
@@ -478,10 +599,10 @@ fn capture(app: &AppHandle) -> bool {
     if !installed(app) {
         return false;
     }
-    let Some(vault) = data.vault.as_ref() else {
-        return false;
-    };
-    if !vault.history.preferences.recording {
+    let recording = service
+        .meta(&mut data)
+        .is_ok_and(|meta| meta.preferences.recording);
+    if !recording {
         return false;
     }
     let sequence = native::sequence();
@@ -493,8 +614,12 @@ fn capture(app: &AppHandle) -> bool {
         data.own_write = None;
         return false;
     }
+    if service.vault(&mut data).is_err() {
+        return false;
+    }
     let sample = read_native();
     if sequence != native::sequence() {
+        evict_vault_if_idle(app, &service, &mut data);
         return false;
     }
     let mut next = data.vault.as_ref().unwrap().history.clone();
@@ -509,14 +634,17 @@ fn capture(app: &AppHandle) -> bool {
                     if let Err(error) = data.vault.as_mut().unwrap().commit(next) {
                         data.error = error;
                     }
+                    evict_vault_if_idle(app, &service, &mut data);
                     return true;
                 }
             }
+            evict_vault_if_idle(app, &service, &mut data);
             was_error
         }
         Err(error) => {
             let changed = data.error != error;
             data.error = error;
+            evict_vault_if_idle(app, &service, &mut data);
             changed
         }
     }
@@ -582,23 +710,16 @@ fn check_files(paths: &[PathBuf]) -> AppResult<()> {
     ))
 }
 
-fn decode_png(png: &str) -> AppResult<Vec<u8>> {
-    STANDARD
-        .decode(png)
-        .map_err(|_| "已保存的图像数据损坏".into())
-}
-
-fn image_thumbnail(png: &str) -> AppResult<String> {
-    let bytes = decode_png(png)?;
-    let source = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+fn image_thumbnail(bytes: &[u8]) -> AppResult<String> {
+    let source = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)
         .map_err(|_| "无法解码已保存图像")?;
     const MAX_EDGE: u32 = 128;
     if source.width() <= MAX_EDGE && source.height() <= MAX_EDGE {
-        return Ok(format!("data:image/png;base64,{png}"));
+        return Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
     }
     let thumbnail = source.thumbnail(MAX_EDGE, MAX_EDGE).into_rgba8();
-    let mut bytes = Vec::new();
-    PngEncoder::new(&mut bytes)
+    let mut encoded = Vec::new();
+    PngEncoder::new(&mut encoded)
         .write_image(
             &thumbnail,
             thumbnail.width(),
@@ -606,7 +727,7 @@ fn image_thumbnail(png: &str) -> AppResult<String> {
             image::ExtendedColorType::Rgba8,
         )
         .map_err(|_| "无法生成图像缩略图")?;
-    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(encoded)))
 }
 
 #[cfg(test)]
@@ -620,8 +741,10 @@ mod thumbnail_tests {
         PngEncoder::new(&mut bytes)
             .write_image(&pixels, 512, 256, image::ExtendedColorType::Rgba8)
             .unwrap();
-        let url = image_thumbnail(&STANDARD.encode(bytes)).unwrap();
-        let thumbnail = decode_png(url.strip_prefix("data:image/png;base64,").unwrap()).unwrap();
+        let url = image_thumbnail(&bytes).unwrap();
+        let thumbnail = STANDARD
+            .decode(url.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
         let thumbnail = image::load_from_memory_with_format(&thumbnail, image::ImageFormat::Png)
             .unwrap()
             .into_rgba8();
@@ -645,8 +768,7 @@ fn write_native(content: &Content) -> AppResult<()> {
             writer.file_list(paths)
         }
         Content::Image { png, .. } => {
-            let bytes = decode_png(png)?;
-            let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+            let rgba = image::load_from_memory_with_format(png, image::ImageFormat::Png)
                 .map_err(|_| "无法解码已保存图像")?
                 .into_rgba8();
             writer.image(ImageData {
@@ -692,7 +814,7 @@ pub async fn request(
                     check_files(paths)?;
                     native::DragData::Files(paths.clone())
                 }
-                Content::Image { png, .. } => native::DragData::Image(decode_png(png)?),
+                Content::Image { png, .. } => native::DragData::Image(png.as_ref().to_vec()),
                 _ => return Err("只有单张图像或文件列表可拖出".into()),
             };
             native::drag(window, data).await?;
@@ -764,6 +886,15 @@ fn update(app: &AppHandle, operation: &str, args: Value) -> AppResult<Value> {
     let mut data = service.data.lock().unwrap();
     let message = data.error.clone();
     let shortcut_error = data.shortcuts_error.clone();
+    if operation == "settings" {
+        let meta = service.meta(&mut data)?.clone();
+        evict_vault_if_idle(app, &service, &mut data);
+        return Ok(json!({
+            "preferences": meta.preferences,
+            "shortcuts": meta.shortcuts,
+            "shortcutError": shortcut_error,
+        }));
+    }
     let vault = service.vault(&mut data)?;
     match operation {
         "thumbnails" => {
@@ -807,13 +938,6 @@ fn update(app: &AppHandle, operation: &str, args: Value) -> AppResult<Value> {
                 "error": message, "shortcutError": shortcut_error }),
             );
         }
-        "settings" => {
-            return Ok(json!({
-                "preferences": vault.history.preferences,
-                "shortcuts": vault.history.shortcuts,
-                "shortcutError": shortcut_error,
-            }))
-        }
         "detail" => {
             let id: String = get_arg(&args, "id")?;
             let items = vault.history.resolve(&[id])?;
@@ -822,9 +946,9 @@ fn update(app: &AppHandle, operation: &str, args: Value) -> AppResult<Value> {
                 Content::Files { paths } => {
                     Ok(json!({ "paths": paths, "missing": missing_files(paths) }))
                 }
-                Content::Image { png, .. } => {
-                    Ok(json!({ "image": format!("data:image/png;base64,{png}") }))
-                }
+                Content::Image { png, .. } => Ok(json!({
+                    "image": format!("data:image/png;base64,{}", STANDARD.encode(png.as_ref()))
+                })),
             };
         }
         _ => {}
@@ -872,6 +996,7 @@ fn update(app: &AppHandle, operation: &str, args: Value) -> AppResult<Value> {
         data.baseline = None;
         data.error.clear();
     }
+    evict_vault_if_idle(app, &service, &mut data);
     drop(data);
     changed(app);
     Ok(Value::Null)
@@ -892,14 +1017,13 @@ pub fn dispatch_double_tap(app: &AppHandle, workspace: Option<(TapKey, WebviewWi
             return;
         }
         let service = app.state::<Service>();
-        let settings = app
-            .state::<Service>()
-            .data
-            .lock()
-            .unwrap()
-            .vault
-            .as_ref()
-            .map(|vault| vault.history.shortcuts.double_tap);
+        let settings = {
+            let mut data = service.data.lock().unwrap();
+            service
+                .meta(&mut data)
+                .ok()
+                .map(|meta| meta.shortcuts.double_tap)
+        };
         let Some(settings) = settings.filter(|settings| {
             settings.key.is_some()
                 && workspace
@@ -959,12 +1083,14 @@ fn update_registration(app: &AppHandle) {
     let service = app.state::<Service>();
     let shortcuts = {
         let mut data = service.data.lock().unwrap();
-        let Ok(vault) = service.vault(&mut data) else {
+        let Ok(meta) = service.meta(&mut data) else {
             return;
         };
-        let shortcuts = vault.history.shortcuts.clone();
+        let shortcuts = meta.shortcuts.clone();
         data.baseline = Some(native::sequence());
         data.shortcuts_error.clear();
+        // 启动阶段读取完快捷键和录制配置后立即释放解密后的历史条目，不常驻大体积文本与图片。
+        evict_vault_if_idle(app, &service, &mut data);
         shortcuts
     };
     let tap = app.state::<ShortcutTap>();
@@ -1021,7 +1147,9 @@ pub async fn clipboard_shortcuts(app: AppHandle, window: WebviewWindow) -> AppRe
     }
     let service = app.state::<Service>();
     let mut data = service.data.lock().unwrap();
-    Ok(service.vault(&mut data)?.history.shortcuts.clone())
+    let shortcuts = service.meta(&mut data)?.shortcuts.clone();
+    evict_vault_if_idle(&app, &service, &mut data);
+    Ok(shortcuts)
 }
 
 #[tauri::command]
@@ -1083,6 +1211,7 @@ pub async fn save_clipboard_shortcut(
             data.registered.remove(&feature);
         }
         data.shortcuts_error.clear();
+        evict_vault_if_idle(&app, &service, &mut data);
         Ok::<_, String>(())
     })();
     if result.is_err() {
@@ -1103,9 +1232,9 @@ pub fn conflicts_with_launcher(app: &AppHandle, shortcut: Shortcut) -> bool {
         return false;
     }
     let service = app.state::<Service>();
-    let state = service.data.lock().unwrap();
-    state.vault.as_ref().is_some_and(|vault| {
-        let keys = &vault.history.shortcuts;
+    let mut state = service.data.lock().unwrap();
+    service.meta(&mut state).is_ok_and(|meta| {
+        let keys = &meta.shortcuts;
         [keys.history.as_ref(), keys.floating.as_ref()]
             .into_iter()
             .flatten()
@@ -1120,8 +1249,8 @@ pub fn conflicts_with_double_tap(app: &AppHandle, key: Option<TapKey>) -> bool {
     let service = app.state::<Service>();
     let mut data = service.data.lock().unwrap();
     service
-        .vault(&mut data)
-        .is_ok_and(|vault| vault.history.shortcuts.double_tap.key == key)
+        .meta(&mut data)
+        .is_ok_and(|meta| meta.shortcuts.double_tap.key == key)
 }
 
 #[tauri::command]
@@ -1154,6 +1283,7 @@ pub async fn clipboard_settings(
             next.shortcuts.double_tap = settings;
             vault.commit(next)?;
             data.shortcuts_error.clear();
+            evict_vault_if_idle(&app, &service, &mut data);
         }
         tap.set_clipboard(settings.key);
         changed(&app);
@@ -1175,7 +1305,12 @@ pub fn clear_data(app: &AppHandle) -> AppResult<()> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return Err("无法删除本机剪贴板历史".into()),
     }
-    data.vault = None;
+    let _ = std::fs::remove_file(&service.meta_path);
+    if data.vault.take().is_some() {
+        release_unused_heap();
+    }
+    data.cached_key = None;
+    data.meta = None;
     data.baseline = None;
     data.error.clear();
     data.shortcuts_error.clear();

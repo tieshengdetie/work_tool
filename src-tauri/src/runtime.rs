@@ -395,7 +395,7 @@ pub fn forget_window(app: &AppHandle, label: &str) {
         .remove(label);
     if let Some(instance) = instance {
         changed(app);
-        if instance.package.worker.is_some() {
+        if instance.package.has_worker() {
             let app = app.clone();
             let id = instance.package.manifest.id.clone();
             tauri::async_runtime::spawn(async move {
@@ -534,9 +534,11 @@ pub fn protocol(
         if filename == "index.html" {
             use base64::{engine::general_purpose::STANDARD, Engine};
             use sha2::{Digest, Sha256};
+            let Ok((raw_script, raw_style)) = package.web_assets() else {
+                return response.status(500).body(Vec::new()).unwrap();
+            };
             // Avoid loading script or style subresources from an opaque iframe origin.
-            let script = std::str::from_utf8(&package.script)
-                .unwrap()
+            let script = raw_script
                 .replace("\r\n", "\n")
                 .replace('\r', "\n");
             let script = escape_html_end(&script, "script");
@@ -546,7 +548,7 @@ pub fn protocol(
                 script
             };
             let script = format!("{}\n{script}", include_str!("workspace-escape.js"));
-            let style = escape_html_end(std::str::from_utf8(&package.style).unwrap(), "style");
+            let style = escape_html_end(&raw_style, "style");
             let hash = STANDARD.encode(Sha256::digest(script.as_bytes()));
             let images = if package.manifest.permissions.contains("images.remote") {
                 " https: http:"
