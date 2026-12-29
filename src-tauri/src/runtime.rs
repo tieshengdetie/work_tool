@@ -556,7 +556,7 @@ pub fn protocol(
                 ""
             };
             return response.header("Content-Type", "text/html; charset=utf-8")
-                .header("Content-Security-Policy", format!("default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; img-src data: blob:{images}; connect-src 'none'; object-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'"))
+                .header("Content-Security-Policy", format!("default-src 'none'; script-src 'sha256-{hash}'; style-src 'unsafe-inline'; img-src data: blob:{images}; media-src data: blob:; connect-src 'none'; object-src 'none'; child-src 'none'; base-uri 'none'; form-action 'none'"))
                 .body(format!("<!doctype html><html lang=zh-CN><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><style>{style}</style><div id=app></div><script>{script}</script></html>").into_bytes()).unwrap();
         }
     }
@@ -765,6 +765,9 @@ async fn native(
                 return Err("当前插件无权访问截图".into());
             }
             crate::screenshot::request(&app, &window, &operation["native.screenshot.".len()..], args).await
+        }
+        operation if operation.starts_with("native.vocab.") => {
+            crate::vocab::request(package, &app, &window, &operation["native.vocab.".len()..], args).await
         }
         operation if operation.starts_with("native.clipboard.") => {
             if !package.official || package.manifest.id != crate::clipboard::ID {

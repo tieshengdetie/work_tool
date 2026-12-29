@@ -18,6 +18,7 @@ mod registry;
 mod runtime;
 mod screenshot;
 mod shortcut_tap;
+mod vocab;
 mod windows;
 mod worker;
 
@@ -57,6 +58,7 @@ pub fn run() {
             app.manage(clipboard::Service::new(directory.clone(), &app.config().identifier));
             app.manage(screenshot::Service::default());
             app.manage(screenshot::shortcut::Store::open(&directory));
+            app.manage(vocab::Service::new(directory.clone()));
             app.manage(runtime::Runtimes::default());
             app.manage(installed_apps::InstalledApps::default());
             let local = LocalStore::open(directory).map_err(std::io::Error::other)?;

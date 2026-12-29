@@ -246,6 +246,7 @@ fn validate_manifest(manifest: &Manifest, official: bool) -> AppResult<()> {
             ))
             && !(official && manifest.id == crate::clipboard::ID && permission == "native.clipboard")
             && !(official && manifest.id == crate::screenshot::ID && permission == crate::screenshot::PERMISSION)
+            && !(official && manifest.id == crate::vocab::ID && permission == crate::vocab::PERMISSION)
         {
             return Err(format!("当前来源不能申请权限：{permission}"));
         }
@@ -864,6 +865,9 @@ pub async fn plugin_clear_data(
     let _guard = context.mutation.lock().await;
     if id == crate::clipboard::ID {
         return crate::clipboard::clear_data(&app);
+    }
+    if id == crate::vocab::ID {
+        app.state::<crate::vocab::Service>().clear_all_data()?;
     }
     context.local.lock().await.clear_plugin_data(&id)?;
     changed(&app);

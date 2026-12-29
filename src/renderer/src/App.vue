@@ -200,6 +200,7 @@ const permissionNames: Record<string, string> = {
   'native.question': '题目接口与分环境地址', 'images.remote': '加载外部图片',
   'native.clipboard': '后台剪贴板历史、原生粘贴和拖拽',
   'native.screenshot': '采集显示器画面，复制、保存和置顶截图',
+  'native.vocab': '本地 .apkg 词库解析、离线发音与自定义数据目录',
 }
 function install(item: Listing) {
   void run(async () => {

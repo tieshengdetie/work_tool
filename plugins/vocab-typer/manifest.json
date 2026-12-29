@@ -1,0 +1,38 @@
+{
+  "id": "vocab-typer",
+  "name": "词刻背单词",
+  "version": "1.0.0",
+  "minimumSdk": "1.0.0",
+  "description": "导入 Anki (.apkg) 组卡资源，看词跟打与听音拼写，支持每日计划、无感 SRS 与原版机械键盘音效",
+  "category": "效率学习",
+  "icon": "icon.png",
+  "entry": "app.js",
+  "style": "app.css",
+  "official": true,
+  "permissions": [
+    "native.vocab"
+  ],
+  "features": [
+    {
+      "id": "learn",
+      "name": "词刻背单词",
+      "aliases": [
+        "背单词",
+        "单词跟打",
+        "听音拼写",
+        "vocab",
+        "qwerty",
+        "anki"
+      ]
+    },
+    {
+      "id": "decks",
+      "name": "组卡词库与计划",
+      "aliases": [
+        "词库",
+        "组卡",
+        "apkg"
+      ]
+    }
+  ]
+}
