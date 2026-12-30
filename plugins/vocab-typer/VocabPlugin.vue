@@ -481,10 +481,18 @@ function onGlobalKeyDown(e: KeyboardEvent) {
         showSentenceAnalysis.value = !showSentenceAnalysis.value
       } else if (isClozeDeck.value && currentWord.value?.meta?.audioText) {
         showAudioText.value = !showAudioText.value
-      } else if (prefs.learnMode === 'listen' && currentExample.value) {
-        showExampleInListen.value = !showExampleInListen.value
-      } else if (currentWord.value?.meta?.sections?.length) {
-        showVocabNotes.value = !showVocabNotes.value
+      } else {
+        const hasListenExample = prefs.learnMode === 'listen' && Boolean(currentExample.value)
+        const hasNotes = Boolean(currentWord.value?.meta?.sections?.length)
+        if (hasListenExample && hasNotes) {
+          const next = !(showExampleInListen.value || showVocabNotes.value)
+          showExampleInListen.value = next
+          showVocabNotes.value = next
+        } else if (hasListenExample) {
+          showExampleInListen.value = !showExampleInListen.value
+        } else if (hasNotes) {
+          showVocabNotes.value = !showVocabNotes.value
+        }
       }
     }
     return
