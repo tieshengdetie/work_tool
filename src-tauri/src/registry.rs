@@ -932,17 +932,29 @@ pub async fn plugin_inspect(window: WebviewWindow) -> AppResult<Option<(String, 
     .await
     .map_err(|_| "无法读取插件文件")?
 }
-async fn download_remote_package(
-    app: &AppHandle,
-    id: &str,
-    source: &RemoteSource,
-) -> AppResult<Vec<u8>> {
-    let url = validate_https_url(&source.url)?;
+fn shared_http_client() -> AppResult<&'static reqwest::Client> {
+    use std::sync::OnceLock;
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
     let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
         .user_agent("WorkTool-Desktop")
         .build()
         .map_err(|e| format!("初始化网络客户端失败：{e}"))?;
+    let _ = CLIENT.set(client);
+    Ok(CLIENT.get().expect("client initialized"))
+}
+
+async fn download_remote_package(
+    app: &AppHandle,
+    id: &str,
+    source: &RemoteSource,
+) -> AppResult<(Vec<u8>, String)> {
+    let url = validate_https_url(&source.url)?;
+    let client = shared_http_client()?;
     let mut response = client
         .get(url)
         .send()
@@ -988,27 +1000,15 @@ async fn download_remote_package(
         }
     }
     let actual_digest = format_digest(&Sha256::digest(&buf));
-    if actual_digest != source.sha256 {
-        return Err("远程插件包 SHA-256 校验失败，请点击「检查更新」后重试".into());
-    }
-    Ok(buf)
+    Ok((buf, actual_digest))
 }
 
-#[tauri::command]
-pub async fn plugin_refresh_catalog(
-    app: AppHandle,
-    window: WebviewWindow,
-    registry: State<'_, Registry>,
-) -> AppResult<usize> {
-    crate::commands::settings_only(&window)?;
+async fn refresh_remote_catalog(app: &AppHandle, registry: &Registry) -> AppResult<usize> {
     let url = validate_https_url(&catalog_url())?;
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .user_agent("WorkTool-Desktop")
-        .build()
-        .map_err(|e| format!("初始化网络客户端失败：{e}"))?;
+    let client = shared_http_client()?;
     let response = client
         .get(url)
+        .timeout(Duration::from_secs(15))
         .send()
         .await
         .map_err(|e| format!("获取远程插件目录失败：{e}"))?;
@@ -1044,8 +1044,18 @@ pub async fn plugin_refresh_catalog(
             guard.insert(id, source);
         }
     }
-    changed(&app);
+    changed(app);
     Ok(count)
+}
+
+#[tauri::command]
+pub async fn plugin_refresh_catalog(
+    app: AppHandle,
+    window: WebviewWindow,
+    registry: State<'_, Registry>,
+) -> AppResult<usize> {
+    crate::commands::settings_only(&window)?;
+    refresh_remote_catalog(&app, &registry).await
 }
 
 #[tauri::command]
@@ -1073,6 +1083,10 @@ pub async fn plugin_install(
     } else if let Some(package) = registry.official.get(&id).filter(|p| p.is_bundled()).cloned() {
         registry.install(package, None)?;
     } else {
+        // 首次远程安装前自动同步一次最新 catalog.json，避免使用构建期内嵌的旧摘要
+        if !registry.dir.join(REMOTE_CATALOG_FILE).is_file() {
+            let _ = refresh_remote_catalog(&app, &registry).await;
+        }
         let remote = registry
             .remote_sources
             .lock()
@@ -1080,7 +1094,18 @@ pub async fn plugin_install(
             .get(&id)
             .cloned()
             .ok_or("目录中没有此插件，请先点击「检查更新」")?;
-        let raw = download_remote_package(&app, &id, &remote).await?;
+        let (raw, actual_digest) = download_remote_package(&app, &id, &remote).await?;
+        if actual_digest != remote.sha256 {
+            // 若远程已发布新版本包，自动刷新一次目录并重新校验当前已下载字节
+            let _ = refresh_remote_catalog(&app, &registry).await;
+            let refreshed = registry.remote_sources.lock().unwrap().get(&id).cloned();
+            if refreshed
+                .as_ref()
+                .is_none_or(|src| src.sha256 != actual_digest)
+            {
+                return Err("远程插件包 SHA-256 校验失败，请点击「检查更新」后重试".into());
+            }
+        }
         let package = Arc::new(unpack(&raw, true)?);
         if package.manifest.id != id {
             return Err("远程插件 ID 与待安装插件不符".into());
