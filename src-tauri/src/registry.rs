@@ -7,9 +7,12 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering as AtomicOrdering},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
@@ -19,6 +22,15 @@ const SDK: Version = Version::new(1, 0, 0);
 const MAX_PACKAGE: u64 = 24 * 1024 * 1024;
 const REMOTE_CATALOG_FILE: &str = "remote-catalog.json";
 const DEFAULT_CATALOG_URL: &str = env!("WORKTOOL_PLUGIN_CATALOG_URL");
+const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+const REMOTE_MIRROR_BASES: &[&str] = &[
+    "https://testingcf.jsdelivr.net/gh/tieshengdetie/work_tool@plugins-dist",
+    "https://gcore.jsdelivr.net/gh/tieshengdetie/work_tool@plugins-dist",
+    "https://fastly.jsdelivr.net/gh/tieshengdetie/work_tool@plugins-dist",
+    "https://cdn.jsdelivr.net/gh/tieshengdetie/work_tool@plugins-dist",
+    "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest",
+];
+static PREFERRED_MIRROR_IDX: AtomicUsize = AtomicUsize::new(0);
 pub const MAX_INPUT: usize = 1024 * 1024;
 struct BundledOfficial {
     manifest: &'static str,
@@ -44,14 +56,19 @@ struct RemotePluginEntry {
     id: String,
     manifest: Manifest,
     icon: String,
+    #[serde(default)]
+    asset_name: Option<String>,
     url: String,
     sha256: String,
     size: u64,
+    #[serde(default)]
+    compressed_size: Option<u64>,
     target: String,
 }
 
 #[derive(Clone)]
 struct RemoteSource {
+    asset_name: String,
     url: String,
     sha256: String,
     size: u64,
@@ -332,19 +349,88 @@ fn parse_digest_hex(hex: &str) -> AppResult<[u8; 32]> {
     Ok(out)
 }
 
-fn catalog_url() -> String {
-    std::env::var("WORKTOOL_PLUGIN_CATALOG_URL")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| DEFAULT_CATALOG_URL.to_owned())
-}
-
 fn validate_https_url(raw: &str) -> AppResult<url::Url> {
     let parsed = url::Url::parse(raw.trim()).map_err(|_| "远程地址无效")?;
     if parsed.scheme() != "https" {
         return Err("远程插件地址必须使用 HTTPS".into());
     }
     Ok(parsed)
+}
+
+fn extract_asset_filename(url: &str, explicit: Option<&str>) -> Option<String> {
+    let raw = explicit
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| url.trim().rsplit('/').next())?;
+    let clean = raw.split('?').next()?.trim();
+    let valid = !clean.is_empty()
+        && clean.len() <= 160
+        && !clean.contains("..")
+        && clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    valid.then(|| clean.to_owned())
+}
+
+fn candidate_catalog_urls() -> Vec<(Option<usize>, String)> {
+    if let Ok(custom) = std::env::var("WORKTOOL_PLUGIN_CATALOG_URL") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return vec![(None, trimmed.to_owned())];
+        }
+    }
+    let mut urls: Vec<(Option<usize>, String)> = REMOTE_MIRROR_BASES
+        .iter()
+        .enumerate()
+        .map(|(idx, base)| (Some(idx), format!("{base}/catalog.json")))
+        .collect();
+    if !urls.iter().any(|(_, u)| u == DEFAULT_CATALOG_URL) {
+        urls.push((None, DEFAULT_CATALOG_URL.to_owned()));
+    }
+    urls
+}
+
+fn candidate_asset_urls(source: &RemoteSource) -> Vec<(Option<usize>, String)> {
+    let mut out = Vec::new();
+    let mut push_unique = |mirror_idx: Option<usize>, candidate: String| {
+        if !out.iter().any(|(_, u)| u == &candidate) {
+            out.push((mirror_idx, candidate));
+        }
+    };
+    if let Ok(custom_base) = std::env::var("WORKTOOL_PLUGIN_BASE_URL") {
+        let trimmed = custom_base.trim().trim_end_matches('/');
+        if !trimmed.is_empty() && !source.asset_name.is_empty() {
+            push_unique(None, format!("{trimmed}/{}", source.asset_name));
+        }
+    }
+    if !source.asset_name.is_empty() && !REMOTE_MIRROR_BASES.is_empty() {
+        let start = PREFERRED_MIRROR_IDX.load(AtomicOrdering::Relaxed) % REMOTE_MIRROR_BASES.len();
+        for offset in 0..REMOTE_MIRROR_BASES.len() {
+            let idx = (start + offset) % REMOTE_MIRROR_BASES.len();
+            push_unique(
+                Some(idx),
+                format!("{}/{}", REMOTE_MIRROR_BASES[idx], source.asset_name),
+            );
+        }
+    }
+    push_unique(None, source.url.clone());
+    out
+}
+
+fn maybe_decompress_plugin_zstd(bytes: &[u8]) -> AppResult<Vec<u8>> {
+    if !bytes.starts_with(&ZSTD_MAGIC) {
+        return Ok(bytes.to_vec());
+    }
+    let decoder = ruzstd::StreamingDecoder::new(Cursor::new(bytes))
+        .map_err(|e| format!("Zstd 解压插件包初始化失败：{e}"))?;
+    let mut out = Vec::new();
+    decoder
+        .take(MAX_PACKAGE + 1)
+        .read_to_end(&mut out)
+        .map_err(|e| format!("Zstd 解压插件包失败：{e}"))?;
+    if out.len() as u64 > MAX_PACKAGE {
+        return Err("解压后的插件包超过 24 MB 限制".into());
+    }
+    Ok(out)
 }
 
 fn build_remote_source(entry: &RemotePluginEntry) -> AppResult<RemoteSource> {
@@ -357,9 +443,17 @@ fn build_remote_source(entry: &RemotePluginEntry) -> AppResult<RemoteSource> {
     if entry.size == 0 || entry.size > MAX_PACKAGE {
         return Err("远程插件体积超出限制".into());
     }
+    if let Some(cs) = entry.compressed_size {
+        if cs == 0 || cs > MAX_PACKAGE {
+            return Err("远程压缩插件体积超出限制".into());
+        }
+    }
     validate_https_url(&entry.url)?;
     validate_manifest(&entry.manifest, true)?;
     let digest = parse_digest_hex(&entry.sha256)?;
+    let asset_name = extract_asset_filename(&entry.url, entry.asset_name.as_deref())
+        .unwrap_or_default();
+    let display_size = entry.compressed_size.filter(|&s| s > 0).unwrap_or(entry.size);
     let package = Arc::new(Package {
         manifest: entry.manifest.clone(),
         official: true,
@@ -368,9 +462,10 @@ fn build_remote_source(entry: &RemotePluginEntry) -> AppResult<RemoteSource> {
         payload: Mutex::new(PayloadSource::Remote),
     });
     Ok(RemoteSource {
+        asset_name,
         url: entry.url.clone(),
         sha256: entry.sha256.to_ascii_lowercase(),
-        size: entry.size,
+        size: display_size,
         package,
     })
 }
@@ -629,6 +724,7 @@ impl Registry {
                 remote_sources.insert(
                     id.clone(),
                     RemoteSource {
+                        asset_name: extract_asset_filename(bundled.url, None).unwrap_or_default(),
                         url: bundled.url.to_owned(),
                         sha256: format_digest(&bundled.digest),
                         size: bundled.size,
@@ -956,40 +1052,41 @@ fn shared_http_client() -> AppResult<&'static reqwest::Client> {
     Ok(CLIENT.get().expect("client initialized"))
 }
 
-async fn download_remote_package(
+async fn download_from_single_url(
     app: &AppHandle,
     id: &str,
-    source: &RemoteSource,
-) -> AppResult<(Vec<u8>, String)> {
-    let url = validate_https_url(&source.url)?;
+    raw_url: &str,
+    expected_size: u64,
+    connect_timeout_secs: u64,
+) -> AppResult<Vec<u8>> {
+    let url = validate_https_url(raw_url)?;
     let client = shared_http_client()?;
-    let mut response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|e| format!("下载插件失败，请检查网络连接：{e}"))?;
+    let mut response = tokio::time::timeout(
+        Duration::from_secs(connect_timeout_secs),
+        client.get(url).send(),
+    )
+    .await
+    .map_err(|_| "连接镜像节点超时".to_owned())?
+    .map_err(|e| format!("下载请求失败：{e}"))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "远程插件下载失败（HTTP {}），请确认 GitHub Release 已发布 plugins-latest",
-            response.status().as_u16()
-        ));
+        return Err(format!("HTTP {}", response.status().as_u16()));
     }
-    let total = response.content_length().unwrap_or(source.size);
+    let total = response.content_length().unwrap_or(expected_size);
     if total > MAX_PACKAGE {
         return Err("远程插件包超过 24 MB 限制".into());
     }
     let mut buf = Vec::with_capacity(total.min(MAX_PACKAGE) as usize);
     let mut last_emitted = 0usize;
-    while let Some(chunk) = response
-        .chunk()
+    while let Some(chunk) = tokio::time::timeout(Duration::from_secs(20), response.chunk())
         .await
+        .map_err(|_| "读取下载流超时".to_owned())?
         .map_err(|e| format!("读取插件下载流失败：{e}"))?
     {
         if buf.len() as u64 + chunk.len() as u64 > MAX_PACKAGE {
             return Err("远程插件包超过 24 MB 限制".into());
         }
         buf.extend_from_slice(&chunk);
-        if buf.len().saturating_sub(last_emitted) >= 64 * 1024 || buf.len() as u64 >= total {
+        if buf.len().saturating_sub(last_emitted) >= 32 * 1024 || buf.len() as u64 >= total {
             last_emitted = buf.len();
             let percent = if total > 0 {
                 ((buf.len() as u64 * 100) / total).min(100) as u8
@@ -1007,34 +1104,86 @@ async fn download_remote_package(
             );
         }
     }
-    let actual_digest = format_digest(&Sha256::digest(&buf));
-    Ok((buf, actual_digest))
+    maybe_decompress_plugin_zstd(&buf)
+}
+
+async fn download_remote_package(
+    app: &AppHandle,
+    id: &str,
+    source: &RemoteSource,
+) -> AppResult<(Vec<u8>, String)> {
+    let candidates = candidate_asset_urls(source);
+    let total_candidates = candidates.len();
+    let mut last_err = String::from("没有可用的远程下载源");
+    for (i, (mirror_idx, candidate_url)) in candidates.into_iter().enumerate() {
+        let is_last = i + 1 == total_candidates;
+        let header_timeout = if is_last { 20 } else { 6 };
+        match download_from_single_url(app, id, &candidate_url, source.size, header_timeout).await {
+            Ok(decompressed) => {
+                if let Some(idx) = mirror_idx {
+                    PREFERRED_MIRROR_IDX.store(idx, AtomicOrdering::Relaxed);
+                }
+                let actual_digest = format_digest(&Sha256::digest(&decompressed));
+                return Ok((decompressed, actual_digest));
+            }
+            Err(err) => {
+                last_err = err;
+            }
+        }
+    }
+    Err(format!(
+        "远程插件下载失败（已尝试 CDN 与 GitHub 源）：{last_err}"
+    ))
+}
+
+async fn fetch_fastest_catalog() -> AppResult<(Vec<u8>, RemoteCatalog)> {
+    let client = shared_http_client()?.clone();
+    let candidates = candidate_catalog_urls();
+    let mut set = tokio::task::JoinSet::new();
+    for (mirror_idx, raw_url) in candidates {
+        let Ok(parsed_url) = validate_https_url(&raw_url) else {
+            continue;
+        };
+        let c = client.clone();
+        set.spawn(async move {
+            let resp = c
+                .get(parsed_url)
+                .timeout(Duration::from_secs(12))
+                .send()
+                .await
+                .map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("HTTP {}", resp.status().as_u16()));
+            }
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+            let catalog: RemoteCatalog =
+                serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if catalog.schema != 1 {
+                return Err("不支持的远程插件目录版本".into());
+            }
+            Ok::<_, String>((mirror_idx, bytes, catalog))
+        });
+    }
+    let mut last_err = String::from("没有可用的目录镜像地址");
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok((mirror_idx, bytes, catalog))) => {
+                if let Some(idx) = mirror_idx {
+                    PREFERRED_MIRROR_IDX.store(idx, AtomicOrdering::Relaxed);
+                }
+                // 首个有效目录胜出，Drop JoinSet 时自动取消其余慢节点请求
+                set.abort_all();
+                return Ok((bytes, catalog));
+            }
+            Ok(Err(e)) => last_err = e,
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    Err(format!("获取远程插件目录失败：{last_err}"))
 }
 
 async fn refresh_remote_catalog(app: &AppHandle, registry: &Registry) -> AppResult<usize> {
-    let url = validate_https_url(&catalog_url())?;
-    let client = shared_http_client()?;
-    let response = client
-        .get(url)
-        .timeout(Duration::from_secs(15))
-        .send()
-        .await
-        .map_err(|e| format!("获取远程插件目录失败：{e}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "获取远程插件目录失败（HTTP {}），请确认 GitHub Release 已发布 catalog.json",
-            response.status().as_u16()
-        ));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|e| format!("读取远程插件目录失败：{e}"))?;
-    let catalog: RemoteCatalog =
-        serde_json::from_slice(&bytes).map_err(|e| format!("远程插件目录格式无效：{e}"))?;
-    if catalog.schema != 1 {
-        return Err("不支持的远程插件目录版本".into());
-    }
+    let (bytes, catalog) = fetch_fastest_catalog().await?;
     let mut updated = Vec::new();
     for entry in &catalog.plugins {
         if entry.id == RETIRED_WORKSPACE_CHECK_ID {
@@ -1353,12 +1502,21 @@ mod tests {
             id: "remote-demo".into(),
             manifest: parsed.manifest.clone(),
             icon: parsed.icon.clone(),
-            url: "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest/remote-demo-1.0.0.wtplugin".into(),
+            asset_name: Some("remote-demo-1.0.0-12345678.wtplugin.zst".into()),
+            url: "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest/remote-demo-1.0.0-12345678.wtplugin.zst".into(),
             sha256: sha256.clone(),
             size: raw_pkg.len() as u64,
+            compressed_size: Some(1024),
             target: "any".into(),
         };
-        assert!(build_remote_source(&ok_entry).is_ok());
+        let built_src = build_remote_source(&ok_entry).unwrap();
+        assert_eq!(built_src.size, 1024);
+        assert_eq!(built_src.asset_name, "remote-demo-1.0.0-12345678.wtplugin.zst");
+        let candidates = candidate_asset_urls(&built_src);
+        assert!(candidates.len() >= REMOTE_MIRROR_BASES.len());
+        assert!(candidates.iter().any(|(_, u)| u.contains("testingcf.jsdelivr.net")));
+        assert!(candidates.iter().any(|(_, u)| u.contains("github.com")));
+        assert_eq!(maybe_decompress_plugin_zstd(&raw_pkg).unwrap(), raw_pkg);
 
         let mut http_entry = ok_entry.clone();
         http_entry.url = "http://example.com/a.wtplugin".into();
@@ -1407,9 +1565,11 @@ mod tests {
                 id: "vocab-typer".into(),
                 manifest: pkg.manifest.clone(),
                 icon: pkg.icon.clone(),
+                asset_name: None,
                 url: "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest/vocab-typer-1.0.1.wtplugin".into(),
                 sha256: sha.clone(),
                 size: raw_pkg.len() as u64,
+                compressed_size: None,
                 target: "any".into(),
             }],
         };

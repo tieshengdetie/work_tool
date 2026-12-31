@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: '22.16'
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -39,7 +39,7 @@ jobs:
             fs.mkdirSync(dst, { recursive: true });
             const catalog = JSON.parse(fs.readFileSync(path.join(src, "catalog.json"), "utf8"));
             for (const p of catalog.plugins) {
-              fs.copyFileSync(path.join(src, p.fileName), path.join(dst, p.assetName));
+              fs.copyFileSync(path.join(src, p.assetName), path.join(dst, p.assetName));
             }
             fs.copyFileSync(path.join(src, "catalog.json"), path.join(dst, "catalog-darwin.json"));
           '
@@ -54,7 +54,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: '22.16'
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -77,7 +77,7 @@ jobs:
             const catalog = JSON.parse(fs.readFileSync(path.join(src, "catalog.json"), "utf8"));
             const platformPlugins = catalog.plugins.filter(p => p.target !== "any");
             for (const p of platformPlugins) {
-              fs.copyFileSync(path.join(src, p.fileName), path.join(dst, p.assetName));
+              fs.copyFileSync(path.join(src, p.assetName), path.join(dst, p.assetName));
             }
             fs.writeFileSync(path.join(dst, "catalog-windows.json"), JSON.stringify({ ...catalog, plugins: platformPlugins }, null, 2));
           '
@@ -113,7 +113,19 @@ jobs:
             fs.unlinkSync("artifacts/catalog-darwin.json");
             fs.unlinkSync("artifacts/catalog-windows.json");
           '
-      - name: Upload to GitHub Release (plugins-latest)
+      - name: Push orphan branch plugins-dist for jsDelivr CDN
+        env:
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+        run: |
+          cd artifacts
+          git init -b plugins-dist
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .
+          git commit -m "chore: publish compressed official plugins"
+          git push --force "https://x-access-token:${TOKEN}@github.com/${REPO}.git" plugins-dist:plugins-dist
+      - name: Upload to GitHub Release (plugins-latest fallback)
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
@@ -121,3 +133,8 @@ jobs:
           gh release view plugins-latest --repo "$REPO" >/dev/null 2>&1 || \
             gh release create plugins-latest --repo "$REPO" --title "Official Plugins (Latest)" --notes "Rolling release for on-demand WorkTool official plugin installation."
           gh release upload plugins-latest artifacts/* --repo "$REPO" --clobber
+      - name: Purge jsDelivr catalog.json cache
+        env:
+          REPO: ${{ github.repository }}
+        run: |
+          curl -fsSL "https://purge.jsdelivr.net/gh/${REPO}@plugins-dist/catalog.json" || true

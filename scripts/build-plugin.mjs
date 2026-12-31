@@ -1,4 +1,5 @@
 import { createHash, sign } from 'node:crypto'
+import { zstdCompressSync, constants as zlibConstants } from 'node:zlib'
 import { mkdir, readFile, writeFile, readdir, rm } from 'node:fs/promises'
 import { resolve, dirname, basename } from 'node:path'
 import { execFileSync } from 'node:child_process'
@@ -68,10 +69,19 @@ for (const source of sources) {
   if (official) {
     officialFiles.push(basename(destination))
     const rawPkg = Buffer.from(JSON.stringify(envelope))
+    const sha256 = createHash('sha256').update(rawPkg).digest('hex')
+    const sha8 = sha256.slice(0, 8)
     const target = manifest.worker?.target || 'any'
-    const assetName = target === 'any'
-      ? `${manifest.id}-${manifest.version}.wtplugin`
-      : `${manifest.id}-${manifest.version}-${target}.wtplugin`
+    const baseStem = target === 'any'
+      ? `${manifest.id}-${manifest.version}`
+      : `${manifest.id}-${manifest.version}-${target}`
+    const assetName = `${baseStem}-${sha8}.wtplugin.zst`
+    const compressedPkg = zstdCompressSync(rawPkg, {
+      params: { [zlibConstants.ZSTD_c_compressionLevel]: 19 },
+    })
+    const compressedDest = resolve(dirname(destination), assetName)
+    await writeFile(compressedDest, compressedPkg)
+    officialFiles.push(assetName)
     catalogPlugins.push({
       id: manifest.id,
       manifest,
@@ -79,8 +89,9 @@ for (const source of sources) {
       fileName: basename(destination),
       assetName,
       url: `${baseUrl}/${assetName}`,
-      sha256: createHash('sha256').update(rawPkg).digest('hex'),
+      sha256,
       size: rawPkg.length,
+      compressedSize: compressedPkg.length,
       target,
       signed: Boolean(envelope.signature),
     })
@@ -95,7 +106,8 @@ if (official) {
     if (error.code === 'ENOENT') return ''
     throw error
   })
-  await writeFile(index, officialFiles.sort().join('\n') + '\n')
+  const rawOnlyFiles = officialFiles.filter(name => name.endsWith('.wtplugin')).sort()
+  await writeFile(index, rawOnlyFiles.join('\n') + '\n')
   const catalog = {
     schema: 1,
     updatedAt: new Date().toISOString(),
@@ -103,8 +115,14 @@ if (official) {
   }
   await writeFile(resolve(directory, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n')
   for (const name of previous.split(/\r?\n/)) {
-    if (/^[a-zA-Z0-9][\w.+-]*\.wtplugin$/.test(name) && !officialFiles.includes(name)) {
+    if (/^[a-zA-Z0-9][\w.+-]*\.wtplugin(?:\.zst)?$/.test(name) && !officialFiles.includes(name)) {
       await rm(resolve(directory, name), { force: true })
+    }
+  }
+  // 清理旧的 .wtplugin.zst 残留文件
+  for (const entry of await readdir(directory)) {
+    if (entry.endsWith('.wtplugin.zst') && !officialFiles.includes(entry)) {
+      await rm(resolve(directory, entry), { force: true })
     }
   }
 }

@@ -59,8 +59,8 @@ fn main() {
     let mut source = String::new();
     for path in &packages {
         let raw = fs::read(path).unwrap();
-        let size = raw.len() as u64;
         let digest: [u8; 32] = Sha256::digest(&raw).into();
+        let sha8: String = digest.iter().take(4).map(|b| format!("{b:02x}")).collect();
         let envelope: Value = serde_json::from_slice(&raw).unwrap();
         let files = envelope["files"].as_object().unwrap();
         let manifest_b64 = files["manifest.json"]["data"].as_str().unwrap();
@@ -74,9 +74,13 @@ fn main() {
             .and_then(|w| w.get("target"))
             .and_then(Value::as_str);
         let asset_name = match worker_target {
-            Some(target) => format!("{plugin_id}-{plugin_ver}-{target}.wtplugin"),
-            None => format!("{plugin_id}-{plugin_ver}.wtplugin"),
+            Some(target) => format!("{plugin_id}-{plugin_ver}-{target}-{sha8}.wtplugin.zst"),
+            None => format!("{plugin_id}-{plugin_ver}-{sha8}.wtplugin.zst"),
         };
+        let compressed_path = catalog.join(&asset_name);
+        let size = fs::metadata(&compressed_path)
+            .map(|m| m.len())
+            .unwrap_or(raw.len() as u64);
         let asset_url = format!("{default_base_url}/{asset_name}");
         let icon_name = manifest_val["icon"].as_str().unwrap();
         let icon_b64 = files[icon_name]["data"].as_str().unwrap();
