@@ -22,6 +22,7 @@
     "allow-set-shortcut-recording",
     "allow-open-management",
     "allow-plugin-catalog",
+    "allow-plugin-refresh-catalog",
     "allow-plugin-install",
     "allow-plugin-inspect",
     "allow-plugin-manage",

@@ -183,8 +183,10 @@ pub fn show_panel(app: &AppHandle, page: Option<&str>) {
             let _ = window.unminimize();
             let _ = window.show();
             let _ = window.set_focus();
-            if let Some(page) = page {
-                let _ = window.emit("app:navigate", page);
+            if !created {
+                if let Some(page) = page {
+                    let _ = handle.emit_to("main", "app:navigate", page);
+                }
             }
         }
     });

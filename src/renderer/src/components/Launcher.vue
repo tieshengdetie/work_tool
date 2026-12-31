@@ -297,7 +297,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
 
 <template>
   <div class="launch-stage" @click.self="hide">
-    <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @pointerdown.capture="($event.target as Element).closest('button') && skipAutoOpen()">
+    <main ref="shell" class="launch-shell" aria-label="WorkTool 启动器" @keydown="keydown" @pointerdown.capture="($event.target as Element).closest('button') && cancelClipboard()">
       <header class="launch-search" @click="menu = undefined">
         <BrandMark />
         <div class="launch-search-field">
@@ -321,7 +321,7 @@ onUnmounted(() => { generation++; listRevision++; appsRevision++; stops.forEach(
         <section v-for="group in groups" :key="group.title" class="launch-group">
           <h2>{{ group.title }}</h2>
           <div class="launch-grid">
-            <button v-for="tile in group.tiles" :key="tile.key" class="launch-tile" :class="{ selected: selection === tile.key }" :data-tile="tile.key" :title="'app' in tile ? tile.label : tile.plugin.manifest.description" :disabled="busy" @focus="selected = tile.key" @click.stop="open(tile)" @contextmenu.prevent.stop="context(tile, $event)">
+            <button v-for="tile in group.tiles" :key="tile.key" class="launch-tile" :class="{ selected: selection === tile.key }" :data-tile="tile.key" :title="'app' in tile ? tile.label : tile.plugin.manifest.description" :disabled="busy" @focus="cancelClipboard(); selected = tile.key" @click.stop="open(tile)" @contextmenu.prevent.stop="context(tile, $event)">
               <template v-if="'app' in tile">
                 <img v-if="appIcons[tile.app.id]" class="launch-app-image" :src="appIcons[tile.app.id] ?? undefined" alt="" width="40" height="40" draggable="false" @error="appIcons[tile.app.id] = null" />
                 <span v-else class="launch-app-icon"><AppWindow :size="20" aria-hidden="true" /></span>
