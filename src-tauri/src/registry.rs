@@ -699,16 +699,24 @@ impl Registry {
                 }
                 continue;
             }
+            let is_known_official_release = remote_sources
+                .get(id)
+                .is_some_and(|src| src.sha256 == entry.release)
+                || OFFICIAL
+                    .iter()
+                    .any(|item| format_digest(&item.digest) == entry.release);
             let package = valid_digest(&entry.release)
                 .then(|| {
                     let file = dir
                         .join("releases")
                         .join(format!("{}.wtplugin", entry.release));
-                    read_package(&file, false).ok().filter(|package| {
-                        package.manifest.id == *id
-                            && format_digest(&package.digest) == entry.release
-                            && (!official.contains_key(id) || package.official)
-                    })
+                    read_package(&file, is_known_official_release)
+                        .ok()
+                        .filter(|package| {
+                            package.manifest.id == *id
+                                && format_digest(&package.digest) == entry.release
+                                && (!official.contains_key(id) || package.official)
+                        })
                 })
                 .flatten();
             if id == crate::models::QUESTION_PLUGIN_ID
@@ -1381,6 +1389,43 @@ mod tests {
         fs::write(&path, b"corrupted").unwrap();
         assert!(read_cached_package(&dir, "demo-cache", &sha).is_none());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn remotely_installed_official_plugin_survives_registry_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let registry = Registry::open(directory.path()).unwrap();
+        // 模拟 GitHub Actions 构建的官方插件（摘要与本地构建期 OFFICIAL 不同）
+        let raw_pkg =
+            serde_json::to_vec(&build_package("vocab-typer", "1.0.1", &["native.vocab"])).unwrap();
+        let pkg = Arc::new(unpack(&raw_pkg, true).unwrap());
+        let sha = format_digest(&pkg.digest);
+        let remote_catalog = RemoteCatalog {
+            schema: 1,
+            updated_at: "2026-12-31T00:00:00Z".into(),
+            plugins: vec![RemotePluginEntry {
+                id: "vocab-typer".into(),
+                manifest: pkg.manifest.clone(),
+                icon: pkg.icon.clone(),
+                url: "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest/vocab-typer-1.0.1.wtplugin".into(),
+                sha256: sha.clone(),
+                size: raw_pkg.len() as u64,
+                target: "any".into(),
+            }],
+        };
+        atomic_write(
+            &registry.dir.join(REMOTE_CATALOG_FILE),
+            &serde_json::to_vec(&remote_catalog).unwrap(),
+        )
+        .unwrap();
+        registry.install(pkg, Some(&raw_pkg)).unwrap();
+        assert!(registry.installed("vocab-typer").is_some());
+
+        // 重启应用（重新 Registry::open）后，已安装的远程官方插件必须仍然保持已安装状态
+        let reopened = Registry::open(directory.path()).unwrap();
+        let restored = reopened.installed("vocab-typer").expect("should survive restart");
+        assert!(restored.official);
+        assert_eq!(restored.manifest.version, Version::new(1, 0, 1));
     }
     #[test]
     fn retired_plugin_is_removed_during_upgrade_and_cannot_be_reinstalled() {
