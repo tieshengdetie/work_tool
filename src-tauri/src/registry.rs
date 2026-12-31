@@ -1058,6 +1058,38 @@ pub async fn plugin_refresh_catalog(
     refresh_remote_catalog(&app, &registry).await
 }
 
+fn download_cache_path(dir: &Path, id: &str, sha256: &str) -> PathBuf {
+    dir.join("downloads").join(format!("{id}-{sha256}.wtplugin"))
+}
+
+fn read_cached_package(dir: &Path, id: &str, expected_sha256: &str) -> Option<Vec<u8>> {
+    if !valid_id(id) || !valid_digest(expected_sha256) {
+        return None;
+    }
+    let path = download_cache_path(dir, id, expected_sha256);
+    let raw = fs::read(&path).ok()?;
+    if raw.len() as u64 > MAX_PACKAGE {
+        let _ = fs::remove_file(&path);
+        return None;
+    }
+    if format_digest(&Sha256::digest(&raw)) == expected_sha256 {
+        Some(raw)
+    } else {
+        let _ = fs::remove_file(&path);
+        None
+    }
+}
+
+fn write_download_cache(dir: &Path, id: &str, sha256: &str, raw: &[u8]) {
+    if !valid_id(id) || !valid_digest(sha256) {
+        return;
+    }
+    let cache_dir = dir.join("downloads");
+    if fs::create_dir_all(&cache_dir).is_ok() {
+        let _ = atomic_write(&download_cache_path(dir, id, sha256), raw);
+    }
+}
+
 #[tauri::command]
 pub async fn plugin_install(
     app: AppHandle,
@@ -1094,23 +1126,50 @@ pub async fn plugin_install(
             .get(&id)
             .cloned()
             .ok_or("目录中没有此插件，请先点击「检查更新」")?;
-        let (raw, actual_digest) = download_remote_package(&app, &id, &remote).await?;
-        if actual_digest != remote.sha256 {
-            // 若远程已发布新版本包，自动刷新一次目录并重新校验当前已下载字节
-            let _ = refresh_remote_catalog(&app, &registry).await;
-            let refreshed = registry.remote_sources.lock().unwrap().get(&id).cloned();
-            if refreshed
-                .as_ref()
-                .is_none_or(|src| src.sha256 != actual_digest)
-            {
-                return Err("远程插件包 SHA-256 校验失败，请点击「检查更新」后重试".into());
+
+        // 优先命中本地已下载且摘要匹配的缓存包，避免安装失败后重试重复下载
+        let (raw, actual_digest, expected_sha) =
+            if let Some(cached) = read_cached_package(&registry.dir, &id, &remote.sha256) {
+                (cached, remote.sha256.clone(), remote.sha256.clone())
+            } else {
+                let (downloaded, actual) = download_remote_package(&app, &id, &remote).await?;
+                // 先按实际摘要落盘缓存，后续若解包/安装失败可直接复用
+                write_download_cache(&registry.dir, &id, &actual, &downloaded);
+                if actual != remote.sha256 {
+                    let _ = refresh_remote_catalog(&app, &registry).await;
+                    let refreshed = registry.remote_sources.lock().unwrap().get(&id).cloned();
+                    match refreshed.filter(|src| src.sha256 == actual) {
+                        Some(src) => (downloaded, actual, src.sha256),
+                        None => {
+                            let _ = fs::remove_file(download_cache_path(&registry.dir, &id, &actual));
+                            return Err("远程插件包 SHA-256 校验失败，请点击「检查更新」后重试".into());
+                        }
+                    }
+                } else {
+                    (downloaded, actual, remote.sha256.clone())
+                }
+            };
+
+        let cache_file = download_cache_path(&registry.dir, &id, &actual_digest);
+        let package = match unpack(&raw, true) {
+            Ok(pkg) => Arc::new(pkg),
+            Err(err) => {
+                // 若包格式本身损坏，清理坏缓存避免重试卡死
+                if err.contains("格式") || err.contains("摘要") || err.contains("校验") {
+                    let _ = fs::remove_file(&cache_file);
+                }
+                return Err(err);
             }
-        }
-        let package = Arc::new(unpack(&raw, true)?);
+        };
         if package.manifest.id != id {
+            let _ = fs::remove_file(&cache_file);
             return Err("远程插件 ID 与待安装插件不符".into());
         }
         registry.install(package, Some(&raw))?;
+        // 安装成功后 releases/<sha256>.wtplugin 已落盘，清理下载缓存避免重复占空间
+        if actual_digest == expected_sha {
+            let _ = fs::remove_file(&cache_file);
+        }
     }
     if id == crate::clipboard::ID {
         crate::clipboard::installation_changed(&app).await;
@@ -1304,6 +1363,24 @@ mod tests {
         let mut bad_sha = ok_entry;
         bad_sha.sha256 = "not-a-sha".into();
         assert!(build_remote_source(&bad_sha).is_err());
+    }
+
+    #[test]
+    fn download_cache_reuses_valid_package_and_clears_corrupt_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let dir = directory.path().join("plugin-registry");
+        let raw = b"demo-plugin-bytes";
+        let sha = format_digest(&Sha256::digest(raw));
+        write_download_cache(&dir, "demo-cache", &sha, raw);
+        assert_eq!(
+            read_cached_package(&dir, "demo-cache", &sha).as_deref(),
+            Some(raw.as_slice())
+        );
+        // 摘要不匹配时自动删除坏缓存
+        let path = download_cache_path(&dir, "demo-cache", &sha);
+        fs::write(&path, b"corrupted").unwrap();
+        assert!(read_cached_package(&dir, "demo-cache", &sha).is_none());
+        assert!(!path.exists());
     }
     #[test]
     fn retired_plugin_is_removed_during_upgrade_and_cannot_be_reinstalled() {
