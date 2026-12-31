@@ -583,6 +583,8 @@ fn trusted_signature(envelope: &Envelope<'_>) -> AppResult<bool> {
 struct Entry {
     release: String,
     enabled: bool,
+    #[serde(default)]
+    official: bool,
 }
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Index {
@@ -768,6 +770,7 @@ impl Registry {
                         Entry {
                             release: "bundled".into(),
                             enabled: true,
+                            official: true,
                         },
                     );
                 }
@@ -795,9 +798,9 @@ impl Registry {
                 }
                 continue;
             }
-            let is_known_official_release = remote_sources
-                .get(id)
-                .is_some_and(|src| src.sha256 == entry.release)
+            let is_known_official_release = entry.official
+                || official.contains_key(id)
+                || remote_sources.contains_key(id)
                 || OFFICIAL
                     .iter()
                     .any(|item| format_digest(&item.digest) == entry.release);
@@ -908,7 +911,10 @@ impl Registry {
         {
             return Err("请安装支持分环境接口地址的题目数据查询版本".into());
         }
-        if self.official.contains_key(id) && !package.official {
+        if (self.official.contains_key(id)
+            || self.remote_sources.lock().unwrap().contains_key(id))
+            && !package.official
+        {
             return Err("官方插件 ID 由随应用发布的目录保留".into());
         }
         let mut installed = self.installed.lock().unwrap();
@@ -935,7 +941,14 @@ impl Registry {
             .get(id)
             .is_none_or(|entry| entry.enabled);
         let mut next = installed.index.clone();
-        let previous = next.entries.insert(id.clone(), Entry { release, enabled });
+        let previous = next.entries.insert(
+            id.clone(),
+            Entry {
+                release,
+                enabled,
+                official: package.official,
+            },
+        );
         self.commit(&mut installed, next)?;
         installed.packages.insert(id.clone(), package.clone());
         if let Some(entry) =
@@ -1586,6 +1599,33 @@ mod tests {
         let restored = reopened.installed("vocab-typer").expect("should survive restart");
         assert!(restored.official);
         assert_eq!(restored.manifest.version, Version::new(1, 0, 1));
+
+        // 即使后续 CI 重新打包发布了同版本/新版本导致 remote-catalog.json 中的 sha256 变化，重启后本地已安装插件依然不能丢失
+        let rotated_catalog = RemoteCatalog {
+            schema: 1,
+            updated_at: "2026-12-31T12:00:00Z".into(),
+            plugins: vec![RemotePluginEntry {
+                id: "vocab-typer".into(),
+                manifest: restored.manifest.clone(),
+                icon: restored.icon.clone(),
+                asset_name: Some("vocab-typer-1.0.1-deadbeef.wtplugin.zst".into()),
+                url: "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest/vocab-typer-1.0.1-deadbeef.wtplugin.zst".into(),
+                sha256: "f".repeat(64),
+                size: raw_pkg.len() as u64,
+                compressed_size: Some(1024),
+                target: "any".into(),
+            }],
+        };
+        atomic_write(
+            &reopened.dir.join(REMOTE_CATALOG_FILE),
+            &serde_json::to_vec(&rotated_catalog).unwrap(),
+        )
+        .unwrap();
+        let reopened_after_rotate = Registry::open(directory.path()).unwrap();
+        let still_installed = reopened_after_rotate
+            .installed("vocab-typer")
+            .expect("should survive even after remote catalog sha256 changes");
+        assert!(still_installed.official);
     }
     #[test]
     fn retired_plugin_is_removed_during_upgrade_and_cannot_be_reinstalled() {
