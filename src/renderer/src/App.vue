@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { invoke } from '@tauri-apps/api/core'
-import { ArrowLeft, Blocks, Clipboard, Database, HardDrive, Keyboard, ListTree, Moon, Scissors, Settings2, Shield, Sun, Trash2, Upload } from '@lucide/vue'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { ArrowLeft, Blocks, Clipboard, Database, HardDrive, Keyboard, ListTree, Moon, RefreshCw, Scissors, Settings2, Shield, Sun, Trash2, Upload } from '@lucide/vue'
 import type { DoubleTapKey, LocalPreferences, QueryEnvironment } from '../../shared/types'
 import UiSwitch from '../../../plugins/sdk/components/UiSwitch.vue'
 import SearchBox from '../../../plugins/sdk/components/SearchBox.vue'
@@ -25,6 +26,18 @@ const packageFile = ref<{ path: string; listing: Listing; digest: string }>()
 const detail = computed(() => packageFile.value?.listing ?? list.value.find(item => item.manifest.id === selected.value))
 const installed = computed(() => list.value.filter(item => item.installed))
 const search = ref(''), category = ref(''), toast = ref(''), failure = ref(''), busy = ref(false), loading = ref(true)
+const downloadProgress = reactive<Record<string, number>>({})
+function formatBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return ''
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`
+}
+function checkRemoteUpdates() {
+  void run(async () => {
+    const count = await packages.refresh()
+    notify(`已同步远程目录，共 ${count} 个可用插件`)
+  })
+}
 const categories = computed(() => [...new Set(list.value.map(item => item.manifest.category))])
 function inputRuleLabel(rule: InputRule): string {
   switch (rule.kind) {
@@ -204,9 +217,14 @@ const permissionNames: Record<string, string> = {
 }
 function install(item: Listing) {
   void run(async () => {
-    await packages.install(item.manifest.id, packageFile.value?.path, packageFile.value?.digest)
-    packageFile.value = undefined
-    selected.value = item.manifest.id
+    downloadProgress[item.manifest.id] = 0
+    try {
+      await packages.install(item.manifest.id, packageFile.value?.path, packageFile.value?.digest)
+      packageFile.value = undefined
+      selected.value = item.manifest.id
+    } finally {
+      delete downloadProgress[item.manifest.id]
+    }
   }, matchedInstalled.value ? '插件已更新' : '插件已安装')
 }
 const confirmation = ref<{ title: string; text: string; submit: () => void }>()
@@ -231,6 +249,11 @@ function key(event: KeyboardEvent) {
 }
 onMounted(() => {
   stops.push(desktop.onChanged(() => void refresh()), desktop.onNavigate(navigate), desktop.onShortcutCaptured(captureRegisteredShortcut), desktop.onNotice(notify))
+  if (isTauri()) {
+    void listen<{ id: string; percent: number }>('plugin:download-progress', event => {
+      downloadProgress[event.payload.id] = event.payload.percent
+    }).then(stop => stops.push(stop)).catch(() => {})
+  }
   window.addEventListener('blur', onWindowBlur); window.addEventListener('focus', onWindowFocus)
   void refresh()
 })
@@ -272,14 +295,14 @@ onUnmounted(() => {
           <button class="text-button" @click="navigate('catalog')"><ArrowLeft :size="15" />返回插件目录</button>
           <header class="plugin-detail-heading">
             <PluginIcon :id="detail.manifest.id" :src="detail.iconUrl" :size="56" />
-            <div><h1>{{ detail.manifest.name }}</h1><div class="tag-row"><span class="badge">{{ detail.manifest.version }}</span><span class="badge badge-accent">{{ detail.source === 'official' ? 'WorkTool 官方' : '本地插件包' }}</span><span class="badge">{{ detail.manifest.category }}</span>
+            <div><h1>{{ detail.manifest.name }}</h1><div class="tag-row"><span class="badge">{{ detail.manifest.version }}</span><span class="badge badge-accent">{{ detail.source === 'official' ? 'WorkTool 官方' : '本地插件包' }}</span><span class="badge">{{ detail.manifest.category }}</span><span v-if="detail.sizeBytes" class="badge">{{ formatBytes(detail.sizeBytes) }}</span>
                 <span v-if="detail.running" class="badge badge-emerald"><i class="status-dot pulse" />运行中 ({{ detail.running }})</span>
               </div>
               <p class="detail-description">{{ detail.manifest.description }}</p>
             </div>
           </header>
           <div class="tag-row detail-actions">
-            <button v-if="packageFile || !detail.installed || detail.catalogVersion && detail.catalogVersion !== detail.manifest.version" class="button primary" :disabled="busy || !!matchedInstalled?.running" @click="install(detail)">{{ matchedInstalled ? '更新' : '安装' }}</button>
+            <button v-if="packageFile || !detail.installed || detail.catalogVersion && detail.catalogVersion !== detail.manifest.version" class="button primary" :disabled="busy || !!matchedInstalled?.running" @click="install(detail)">{{ downloadProgress[detail.manifest.id] !== undefined ? `下载中 ${downloadProgress[detail.manifest.id]}%…` : matchedInstalled ? '更新' : (detail.remoteAvailable && !packageFile ? '下载并安装' : '安装') }}</button>
             <button v-if="detail.installed && detail.enabled && !packageFile" class="button primary" :disabled="busy" @click="open(detail)">打开</button>
             <button v-if="detail.installed && !packageFile" class="button secondary" :disabled="busy || !!detail.running" @click="manage(detail, detail.enabled ? 'disable' : 'enable')">{{ detail.enabled ? '停用' : '启用' }}</button>
             <button v-if="detail.installed && !packageFile" class="button danger" :disabled="busy || !!detail.running" @click="manage(detail, 'uninstall')"><Trash2 :size="14" />卸载</button>
@@ -289,7 +312,7 @@ onUnmounted(() => {
           <section class="detail-section"><h2>权限</h2><div class="tag-row"><span v-for="permission in detail.manifest.permissions" :key="permission" class="badge"><Shield :size="12" />{{ permissionNames[permission] || permission }}</span><span v-if="!detail.manifest.permissions.length" class="quiet">无额外权限</span></div></section>
         </template>
         <template v-else>
-          <header class="manager-heading"><h1>插件目录</h1><button class="button secondary" :disabled="busy" @click="importPackage"><Upload :size="16" />安装本地包</button></header>
+          <header class="manager-heading"><h1>插件目录</h1><div class="tag-row"><button class="button secondary" :disabled="busy" @click="checkRemoteUpdates"><RefreshCw :size="15" />检查更新</button><button class="button secondary" :disabled="busy" @click="importPackage"><Upload :size="16" />安装本地包</button></div></header>
           <SearchBox class="manager-search"><input v-model="search" placeholder="搜索插件或功能" aria-label="搜索插件或功能" /></SearchBox>
           <div class="chip-bar"><button class="chip" :class="{ selected: category === '' }" @click="category = ''">全部 ({{ list.length }})</button><button v-for="item in categories" :key="item" class="chip" :class="{ selected: category === item }" @click="category = item">{{ item }}</button></div>
           <h2 v-if="search" class="search-heading">搜索结果</h2>
@@ -302,7 +325,7 @@ onUnmounted(() => {
                   <span class="badge" :class="!item.installed ? 'badge-accent' : item.enabled ? 'badge-emerald' : ''">{{ item.installed ? (item.enabled ? '已安装' : '已停用') : '可安装' }}</span>
                 </span>
                 <span class="description">{{ item.manifest.description }}</span>
-                <span class="directory-card-meta">v{{ item.manifest.version }} · {{ item.manifest.category }} · {{ item.manifest.features.length }} 个入口</span>
+                <span class="directory-card-meta">v{{ item.manifest.version }} · {{ item.manifest.category }} · {{ item.manifest.features.length }} 个入口<template v-if="item.sizeBytes"> · {{ formatBytes(item.sizeBytes) }}</template></span>
               </span>
             </button>
           </div>

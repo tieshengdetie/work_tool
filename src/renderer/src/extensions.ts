@@ -4,12 +4,13 @@ import { parseHttpUrl } from '../../shared/http-url'
 export type InputRule = { kind: 'json-container' | 'image-url'; maxBytes: number } | { kind: 'text-prefix'; prefix: string; maxBytes: number }
 export interface Feature { id: string; name: string; aliases: string[]; input?: InputRule | null }
 export interface Manifest { id: string; name: string; version: string; description: string; category: string; permissions: string[]; features: Feature[] }
-export interface Listing { manifest: Manifest; iconUrl: string; source: 'official' | 'local'; installed: boolean; enabled: boolean; catalogVersion: string | null; running: number }
+export interface Listing { manifest: Manifest; iconUrl: string; source: 'official' | 'local'; installed: boolean; enabled: boolean; catalogVersion: string | null; running: number; sizeBytes?: number | null; remoteAvailable?: boolean }
 export interface Initialization { manifest: Manifest; iconUrl: string; feature: string; input: string | null; url: string; detached: boolean; pinned: boolean }
 export interface Entry { key: string; plugin: Listing; feature: Feature }
 
 export const packages = {
   list: () => isTauri() ? invoke<Listing[]>('plugin_catalog') : Promise.resolve([]),
+  refresh: () => invoke<number>('plugin_refresh_catalog'),
   install: (id: string, path?: string, digest?: string) => invoke<void>('plugin_install', { id, path, digest }),
   inspect: () => invoke<[string, Listing, string] | null>('plugin_inspect'),
   manage: (id: string, action: 'enable' | 'disable' | 'uninstall') => invoke<void>('plugin_manage', { id, action }),

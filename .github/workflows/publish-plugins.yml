@@ -1,0 +1,120 @@
+name: Publish Official Plugins
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'plugins-v*'
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-darwin:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - run: npm ci
+      - name: Build official plugins (macOS arm64)
+        env:
+          TAURI_ENV_TARGET_TRIPLE: aarch64-apple-darwin
+          WORKTOOL_PLUGIN_SIGNING_KEY: ${{ secrets.WORKTOOL_PLUGIN_SIGNING_KEY }}
+        run: npm run plugins:official
+      - name: Stage release assets
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import path from "node:path";
+            const src = ".worktool-packages/official";
+            const dst = ".worktool-packages/release-darwin";
+            fs.mkdirSync(dst, { recursive: true });
+            const catalog = JSON.parse(fs.readFileSync(path.join(src, "catalog.json"), "utf8"));
+            for (const p of catalog.plugins) {
+              fs.copyFileSync(path.join(src, p.fileName), path.join(dst, p.assetName));
+            }
+            fs.copyFileSync(path.join(src, "catalog.json"), path.join(dst, "catalog-darwin.json"));
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins-darwin
+          path: .worktool-packages/release-darwin/*
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - run: npm ci
+      - name: Build official plugins (Windows x64)
+        env:
+          TAURI_ENV_TARGET_TRIPLE: x86_64-pc-windows-msvc
+          WORKTOOL_PLUGIN_SIGNING_KEY: ${{ secrets.WORKTOOL_PLUGIN_SIGNING_KEY }}
+        run: npm run plugins:official
+      - name: Stage release assets
+        run: |
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            import path from 'node:path';
+            const src = '.worktool-packages/official';
+            const dst = '.worktool-packages/release-windows';
+            fs.mkdirSync(dst, { recursive: true });
+            const catalog = JSON.parse(fs.readFileSync(path.join(src, 'catalog.json'), 'utf8'));
+            for (const p of catalog.plugins) {
+              fs.copyFileSync(path.join(src, p.fileName), path.join(dst, p.assetName));
+            }
+            fs.copyFileSync(path.join(src, 'catalog.json'), path.join(dst, 'catalog-windows.json'));
+          "
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugins-windows
+          path: .worktool-packages/release-windows/*
+
+  publish:
+    needs: [build-darwin, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Merge catalog.json
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            const d = JSON.parse(fs.readFileSync("artifacts/catalog-darwin.json", "utf8"));
+            const w = JSON.parse(fs.readFileSync("artifacts/catalog-windows.json", "utf8"));
+            const map = new Map();
+            for (const item of [...d.plugins, ...w.plugins]) {
+              map.set(`${item.id}::${item.target}`, item);
+            }
+            const merged = {
+              schema: 1,
+              updatedAt: new Date().toISOString(),
+              plugins: [...map.values()].sort((a, b) => a.id.localeCompare(b.id) || a.target.localeCompare(b.target)),
+            };
+            fs.writeFileSync("artifacts/catalog.json", JSON.stringify(merged, null, 2) + "\n");
+            fs.unlinkSync("artifacts/catalog-darwin.json");
+            fs.unlinkSync("artifacts/catalog-windows.json");
+          '
+      - name: Upload to GitHub Release (plugins-latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          gh release view plugins-latest --repo "$REPO" >/dev/null 2>&1 || \
+            gh release create plugins-latest --repo "$REPO" --title "Official Plugins (Latest)" --notes "Rolling release for on-demand WorkTool official plugin installation."
+          gh release upload plugins-latest artifacts/* --repo "$REPO" --clobber

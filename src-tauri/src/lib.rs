@@ -96,6 +96,7 @@ pub fn run() {
             windows::set_shortcut_recording,
             windows::open_management,
             registry::plugin_catalog,
+            registry::plugin_refresh_catalog,
             registry::plugin_install,
             registry::plugin_inspect,
             registry::plugin_manage,

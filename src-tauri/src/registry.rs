@@ -10,18 +10,61 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
+    time::Duration,
 };
-use tauri::{AppHandle, Manager, State, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 
 const QUESTION_ENDPOINTS_VERSION: Version = Version::new(1, 1, 0);
 const SDK: Version = Version::new(1, 0, 0);
 const MAX_PACKAGE: u64 = 24 * 1024 * 1024;
+const REMOTE_CATALOG_FILE: &str = "remote-catalog.json";
+const DEFAULT_CATALOG_URL: &str = env!("WORKTOOL_PLUGIN_CATALOG_URL");
 pub const MAX_INPUT: usize = 1024 * 1024;
 struct BundledOfficial {
     manifest: &'static str,
     icon: &'static str,
     digest: [u8; 32],
-    raw: &'static [u8],
+    size: u64,
+    url: &'static str,
+    raw: Option<&'static [u8]>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemoteCatalog {
+    schema: u32,
+    #[serde(default)]
+    updated_at: String,
+    plugins: Vec<RemotePluginEntry>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RemotePluginEntry {
+    id: String,
+    manifest: Manifest,
+    icon: String,
+    url: String,
+    sha256: String,
+    size: u64,
+    target: String,
+}
+
+#[derive(Clone)]
+struct RemoteSource {
+    url: String,
+    sha256: String,
+    size: u64,
+    package: Arc<Package>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DownloadProgress {
+    id: String,
+    received: u64,
+    total: u64,
+    percent: u8,
 }
 
 const OFFICIAL: &[BundledOfficial] = include!(concat!(env!("OUT_DIR"), "/official.rs"));
@@ -167,6 +210,7 @@ struct EncodedFile<'a> {
 
 enum PayloadSource {
     Bundled(&'static [u8]),
+    Remote,
     Release(PathBuf),
     Memory {
         script: Vec<u8>,
@@ -263,12 +307,71 @@ fn load_bundled_metadata(bundled: &BundledOfficial) -> AppResult<Package> {
     let manifest: Manifest = serde_json::from_str(bundled.manifest)
         .map_err(|e| format!("清单字段无效：{e}"))?;
     validate_manifest(&manifest, true)?;
+    let payload = match bundled.raw {
+        Some(raw) => PayloadSource::Bundled(raw),
+        None => PayloadSource::Remote,
+    };
     Ok(Package {
         manifest,
         official: true,
         icon: bundled.icon.to_owned(),
         digest: bundled.digest,
-        payload: Mutex::new(PayloadSource::Bundled(bundled.raw)),
+        payload: Mutex::new(payload),
+    })
+}
+
+fn parse_digest_hex(hex: &str) -> AppResult<[u8; 32]> {
+    if !valid_digest(hex) {
+        return Err("插件摘要格式无效".into());
+    }
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16)
+            .map_err(|_| "插件摘要格式无效")?;
+    }
+    Ok(out)
+}
+
+fn catalog_url() -> String {
+    std::env::var("WORKTOOL_PLUGIN_CATALOG_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_CATALOG_URL.to_owned())
+}
+
+fn validate_https_url(raw: &str) -> AppResult<url::Url> {
+    let parsed = url::Url::parse(raw.trim()).map_err(|_| "远程地址无效")?;
+    if parsed.scheme() != "https" {
+        return Err("远程插件地址必须使用 HTTPS".into());
+    }
+    Ok(parsed)
+}
+
+fn build_remote_source(entry: &RemotePluginEntry) -> AppResult<RemoteSource> {
+    if entry.target != "any" && entry.target != env!("WORKTOOL_TARGET") {
+        return Err("插件平台不匹配".into());
+    }
+    if entry.id != entry.manifest.id {
+        return Err("远程目录插件 ID 不一致".into());
+    }
+    if entry.size == 0 || entry.size > MAX_PACKAGE {
+        return Err("远程插件体积超出限制".into());
+    }
+    validate_https_url(&entry.url)?;
+    validate_manifest(&entry.manifest, true)?;
+    let digest = parse_digest_hex(&entry.sha256)?;
+    let package = Arc::new(Package {
+        manifest: entry.manifest.clone(),
+        official: true,
+        icon: entry.icon.clone(),
+        digest,
+        payload: Mutex::new(PayloadSource::Remote),
+    });
+    Ok(RemoteSource {
+        url: entry.url.clone(),
+        sha256: entry.sha256.to_ascii_lowercase(),
+        size: entry.size,
+        package,
     })
 }
 
@@ -397,6 +500,7 @@ struct Installed {
 pub struct Registry {
     dir: PathBuf,
     official: BTreeMap<String, Arc<Package>>,
+    remote_sources: Mutex<BTreeMap<String, RemoteSource>>,
     installed: Mutex<Installed>,
 }
 
@@ -410,6 +514,8 @@ pub struct Listing {
     enabled: bool,
     catalog_version: Option<Version>,
     running: usize,
+    size_bytes: Option<u64>,
+    remote_available: bool,
 }
 impl Package {
     pub fn icon_url(&self) -> String {
@@ -417,6 +523,9 @@ impl Package {
     }
     pub fn has_worker(&self) -> bool {
         self.manifest.worker.is_some()
+    }
+    fn is_bundled(&self) -> bool {
+        matches!(*self.payload.lock().unwrap(), PayloadSource::Bundled(_))
     }
     fn bind_release(&self, path: PathBuf) {
         *self.payload.lock().unwrap() = PayloadSource::Release(path);
@@ -438,6 +547,7 @@ impl Package {
                     decode_envelope_file(&envelope, &self.manifest.style)?,
                 )
             }
+            PayloadSource::Remote => return Err("插件尚未下载，请先在插件中心安装".into()),
             PayloadSource::Release(path) => {
                 let raw = read_raw(path)?;
                 let envelope = self.load_raw_envelope(&raw)?;
@@ -469,6 +579,7 @@ impl Package {
                 let envelope = self.load_raw_envelope(raw)?;
                 decode_envelope_file(&envelope, &worker.entry)?
             }
+            PayloadSource::Remote => return Err("插件尚未下载，请先在插件中心安装".into()),
             PayloadSource::Release(path) => {
                 let raw = read_raw(path)?;
                 let envelope = self.load_raw_envelope(&raw)?;
@@ -486,6 +597,8 @@ impl Package {
         enabled: bool,
         catalog_version: Option<Version>,
         running: usize,
+        size_bytes: Option<u64>,
+        remote_available: bool,
     ) -> Listing {
         Listing {
             manifest: self.manifest.clone(),
@@ -495,6 +608,8 @@ impl Package {
             enabled,
             catalog_version,
             running,
+            size_bytes,
+            remote_available,
         }
     }
 }
@@ -503,13 +618,41 @@ impl Registry {
         let dir = config.join("plugin-registry");
         fs::create_dir_all(dir.join("releases")).map_err(|e| e.to_string())?;
         let mut official = BTreeMap::new();
+        let mut remote_sources = BTreeMap::new();
         for bundled in OFFICIAL {
             let pkg = Arc::new(load_bundled_metadata(bundled)?);
             if pkg.manifest.id == RETIRED_WORKSPACE_CHECK_ID {
                 continue;
             }
-            if official.insert(pkg.manifest.id.clone(), pkg).is_some() {
+            let id = pkg.manifest.id.clone();
+            if bundled.raw.is_none() {
+                remote_sources.insert(
+                    id.clone(),
+                    RemoteSource {
+                        url: bundled.url.to_owned(),
+                        sha256: format_digest(&bundled.digest),
+                        size: bundled.size,
+                        package: pkg.clone(),
+                    },
+                );
+            }
+            if official.insert(id, pkg).is_some() {
                 return Err("官方目录存在重复插件 ID".into());
+            }
+        }
+        // 加载上次缓存的远程目录（如存在且合法，优先于构建期兜底元数据）
+        if let Ok(bytes) = fs::read(dir.join(REMOTE_CATALOG_FILE)) {
+            if let Ok(remote) = serde_json::from_slice::<RemoteCatalog>(&bytes) {
+                if remote.schema == 1 {
+                    for entry in &remote.plugins {
+                        if entry.id == RETIRED_WORKSPACE_CHECK_ID {
+                            continue;
+                        }
+                        if let Ok(source) = build_remote_source(entry) {
+                            remote_sources.insert(entry.id.clone(), source);
+                        }
+                    }
+                }
             }
         }
         let path = dir.join("index.json");
@@ -519,10 +662,11 @@ impl Registry {
                 let mut index = Index::default();
                 let upgrading = config.join("worktool-config.json").is_file()
                     || config.join("authenticator-vault.enc").is_file();
-                for id in official
-                    .keys()
-                    .filter(|id| upgrading || id.as_str() == "json-tools")
+                for (id, pkg) in official
+                    .iter()
+                    .filter(|(id, pkg)| pkg.is_bundled() && (upgrading || id.as_str() == "json-tools"))
                 {
+                    let _ = pkg;
                     index.entries.insert(
                         id.clone(),
                         Entry {
@@ -550,7 +694,7 @@ impl Registry {
         let mut superseded = None;
         for (id, entry) in &mut index.entries {
             if entry.release == "bundled" {
-                if let Some(package) = official.get(id) {
+                if let Some(package) = official.get(id).filter(|p| p.is_bundled()) {
                     packages.insert(id.clone(), package.clone());
                 }
                 continue;
@@ -572,7 +716,7 @@ impl Registry {
                     .as_ref()
                     .is_none_or(|package| package.manifest.version < QUESTION_ENDPOINTS_VERSION)
             {
-                if let Some(package) = official.get(id) {
+                if let Some(package) = official.get(id).filter(|p| p.is_bundled()) {
                     superseded = Some(entry.clone());
                     entry.release = "bundled".into();
                     packages.insert(id.clone(), package.clone());
@@ -591,6 +735,7 @@ impl Registry {
         Ok(Self {
             dir,
             official,
+            remote_sources: Mutex::new(remote_sources),
             installed: Mutex::new(Installed { index, packages }),
         })
     }
@@ -604,36 +749,42 @@ impl Registry {
         installed.packages.get(id).cloned()
     }
     pub fn catalog(&self, running: impl Fn(&str) -> usize) -> Vec<Listing> {
+        let remote_sources = self.remote_sources.lock().unwrap();
         let installed = self.installed.lock().unwrap();
         let keys: BTreeSet<_> = self
             .official
             .keys()
+            .chain(remote_sources.keys())
             .chain(installed.packages.keys())
             .collect();
         keys.into_iter()
             .filter_map(|id| {
                 let active = installed.packages.get(id);
+                let remote = remote_sources.get(id);
                 let official = self.official.get(id);
-                let package = active.or(official)?;
-                Some(
-                    package.listing(
-                        active.is_some(),
-                        active.is_some()
-                            && installed
-                                .index
-                                .entries
-                                .get(id)
-                                .is_some_and(|entry| entry.enabled),
-                        official
-                            .filter(|pkg| {
-                                active.is_none_or(|current| {
-                                    pkg.manifest.version >= current.manifest.version
-                                })
+                let catalog_pkg = remote.map(|r| &r.package).or(official);
+                let package = active.or(catalog_pkg)?;
+                let size_bytes = remote.map(|r| r.size);
+                let remote_available = remote.is_some();
+                Some(package.listing(
+                    active.is_some(),
+                    active.is_some()
+                        && installed
+                            .index
+                            .entries
+                            .get(id)
+                            .is_some_and(|entry| entry.enabled),
+                    catalog_pkg
+                        .filter(|pkg| {
+                            active.is_none_or(|current| {
+                                pkg.manifest.version >= current.manifest.version
                             })
-                            .map(|pkg| pkg.manifest.version.clone()),
-                        running(id),
-                    ),
-                )
+                        })
+                        .map(|pkg| pkg.manifest.version.clone()),
+                    running(id),
+                    size_bytes,
+                    remote_available,
+                ))
             })
             .collect()
     }
@@ -774,13 +925,129 @@ pub async fn plugin_inspect(window: WebviewWindow) -> AppResult<Option<(String, 
         check_retired(&package.manifest.id)?;
         Ok(Some((
             path.to_string_lossy().into_owned(),
-            package.listing(false, false, None, 0),
+            package.listing(false, false, None, 0, None, false),
             format_digest(&package.digest),
         )))
     })
     .await
     .map_err(|_| "无法读取插件文件")?
 }
+async fn download_remote_package(
+    app: &AppHandle,
+    id: &str,
+    source: &RemoteSource,
+) -> AppResult<Vec<u8>> {
+    let url = validate_https_url(&source.url)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .user_agent("WorkTool-Desktop")
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败：{e}"))?;
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("下载插件失败，请检查网络连接：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "远程插件下载失败（HTTP {}），请确认 GitHub Release 已发布 plugins-latest",
+            response.status().as_u16()
+        ));
+    }
+    let total = response.content_length().unwrap_or(source.size);
+    if total > MAX_PACKAGE {
+        return Err("远程插件包超过 24 MB 限制".into());
+    }
+    let mut buf = Vec::with_capacity(total.min(MAX_PACKAGE) as usize);
+    let mut last_emitted = 0usize;
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| format!("读取插件下载流失败：{e}"))?
+    {
+        if buf.len() as u64 + chunk.len() as u64 > MAX_PACKAGE {
+            return Err("远程插件包超过 24 MB 限制".into());
+        }
+        buf.extend_from_slice(&chunk);
+        if buf.len().saturating_sub(last_emitted) >= 64 * 1024 || buf.len() as u64 >= total {
+            last_emitted = buf.len();
+            let percent = if total > 0 {
+                ((buf.len() as u64 * 100) / total).min(100) as u8
+            } else {
+                0
+            };
+            let _ = app.emit(
+                "plugin:download-progress",
+                DownloadProgress {
+                    id: id.to_owned(),
+                    received: buf.len() as u64,
+                    total,
+                    percent,
+                },
+            );
+        }
+    }
+    let actual_digest = format_digest(&Sha256::digest(&buf));
+    if actual_digest != source.sha256 {
+        return Err("远程插件包 SHA-256 校验失败，请点击「检查更新」后重试".into());
+    }
+    Ok(buf)
+}
+
+#[tauri::command]
+pub async fn plugin_refresh_catalog(
+    app: AppHandle,
+    window: WebviewWindow,
+    registry: State<'_, Registry>,
+) -> AppResult<usize> {
+    crate::commands::settings_only(&window)?;
+    let url = validate_https_url(&catalog_url())?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent("WorkTool-Desktop")
+        .build()
+        .map_err(|e| format!("初始化网络客户端失败：{e}"))?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("获取远程插件目录失败：{e}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "获取远程插件目录失败（HTTP {}），请确认 GitHub Release 已发布 catalog.json",
+            response.status().as_u16()
+        ));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|e| format!("读取远程插件目录失败：{e}"))?;
+    let catalog: RemoteCatalog =
+        serde_json::from_slice(&bytes).map_err(|e| format!("远程插件目录格式无效：{e}"))?;
+    if catalog.schema != 1 {
+        return Err("不支持的远程插件目录版本".into());
+    }
+    let mut updated = Vec::new();
+    for entry in &catalog.plugins {
+        if entry.id == RETIRED_WORKSPACE_CHECK_ID {
+            continue;
+        }
+        if let Ok(source) = build_remote_source(entry) {
+            updated.push((entry.id.clone(), source));
+        }
+    }
+    let count = updated.len();
+    atomic_write(&registry.dir.join(REMOTE_CATALOG_FILE), &bytes)?;
+    {
+        let mut guard = registry.remote_sources.lock().unwrap();
+        for (id, source) in updated {
+            guard.insert(id, source);
+        }
+    }
+    changed(&app);
+    Ok(count)
+}
+
 #[tauri::command]
 pub async fn plugin_install(
     app: AppHandle,
@@ -803,13 +1070,22 @@ pub async fn plugin_install(
             return Err("插件 ID 与待安装插件不符".into());
         }
         registry.install(package, Some(&raw))?;
+    } else if let Some(package) = registry.official.get(&id).filter(|p| p.is_bundled()).cloned() {
+        registry.install(package, None)?;
     } else {
-        let package = registry
-            .official
+        let remote = registry
+            .remote_sources
+            .lock()
+            .unwrap()
             .get(&id)
             .cloned()
-            .ok_or("目录中没有此插件")?;
-        registry.install(package, None)?;
+            .ok_or("目录中没有此插件，请先点击「检查更新」")?;
+        let raw = download_remote_package(&app, &id, &remote).await?;
+        let package = Arc::new(unpack(&raw, true)?);
+        if package.manifest.id != id {
+            return Err("远程插件 ID 与待安装插件不符".into());
+        }
+        registry.install(package, Some(&raw))?;
     }
     if id == crate::clipboard::ID {
         crate::clipboard::installation_changed(&app).await;
@@ -884,7 +1160,8 @@ mod tests {
             .iter()
             .find(|item| load_bundled_metadata(item).unwrap().manifest.id == "json-tools")
             .unwrap()
-            .raw;
+            .raw
+            .unwrap();
         let mut package: Value = serde_json::from_slice(builtin).unwrap();
         package.as_object_mut().unwrap().remove("signature");
         let manifest = &mut package["files"]["manifest.json"];
@@ -960,13 +1237,48 @@ mod tests {
         let registry = Registry::open(directory.path()).unwrap();
         assert!(registry
             .official
-            .keys()
-            .all(|id| registry.installed(id).is_some()));
-        registry.toggle("calendar", None).unwrap();
+            .iter()
+            .filter(|(_, pkg)| pkg.is_bundled())
+            .all(|(id, _)| registry.installed(id).is_some()));
+        let catalog = registry.catalog(|_| 0);
+        assert!(catalog
+            .iter()
+            .filter(|item| item.manifest.id != "json-tools")
+            .all(|item| item.remote_available));
+        registry.toggle("json-tools", None).unwrap();
         assert!(Registry::open(directory.path())
             .unwrap()
-            .installed("calendar")
+            .installed("json-tools")
             .is_none());
+    }
+
+    #[test]
+    fn remote_catalog_validates_https_platform_and_digest() {
+        let raw_pkg = serde_json::to_vec(&build_package("remote-demo", "1.0.0", &["storage"])).unwrap();
+        let parsed = unpack(&raw_pkg, true).unwrap();
+        let sha256 = format_digest(&parsed.digest);
+        let ok_entry = RemotePluginEntry {
+            id: "remote-demo".into(),
+            manifest: parsed.manifest.clone(),
+            icon: parsed.icon.clone(),
+            url: "https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest/remote-demo-1.0.0.wtplugin".into(),
+            sha256: sha256.clone(),
+            size: raw_pkg.len() as u64,
+            target: "any".into(),
+        };
+        assert!(build_remote_source(&ok_entry).is_ok());
+
+        let mut http_entry = ok_entry.clone();
+        http_entry.url = "http://example.com/a.wtplugin".into();
+        assert!(build_remote_source(&http_entry).is_err());
+
+        let mut bad_target = ok_entry.clone();
+        bad_target.target = "unknown-os-arch".into();
+        assert!(build_remote_source(&bad_target).is_err());
+
+        let mut bad_sha = ok_entry;
+        bad_sha.sha256 = "not-a-sha".into();
+        assert!(build_remote_source(&bad_sha).is_err());
     }
     #[test]
     fn retired_plugin_is_removed_during_upgrade_and_cannot_be_reinstalled() {
@@ -1037,15 +1349,27 @@ mod tests {
         }
     }
 
+    fn load_official_test_package(registry: &Registry, id: &str) -> (Arc<Package>, Option<Vec<u8>>) {
+        let pkg = registry.official[id].clone();
+        if pkg.is_bundled() {
+            return (pkg, None);
+        }
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.worktool-packages/official");
+        let name = format!("{id}-{}.wtplugin", pkg.manifest.version);
+        let raw = fs::read(dir.join(name)).expect("expected built official plugin package");
+        let unpacked = Arc::new(unpack(&raw, true).unwrap());
+        (unpacked, Some(raw))
+    }
+
     #[test]
     fn bundled_image_preview_can_be_installed_and_disabled() {
         let directory = tempfile::tempdir().unwrap();
         let registry = Registry::open(directory.path()).unwrap();
         let id = "image-preview";
         assert!(registry.installed(id).is_none());
-        let package = registry.official[id].clone();
+        let (package, raw) = load_official_test_package(&registry, id);
         assert!(package.manifest.permissions.contains("images.remote"));
-        registry.install(package, None).unwrap();
+        registry.install(package, raw.as_deref()).unwrap();
         let package = registry.installed(id).unwrap();
         let (script, style) = package.web_assets().unwrap();
         assert!(!script.is_empty());
@@ -1066,22 +1390,33 @@ mod packaged_workers {
     use super::*;
     use serde_json::json;
 
+    fn load_worker_pkg(registry: &Registry, id: &str) -> Arc<Package> {
+        let pkg = registry.official[id].clone();
+        if pkg.is_bundled() {
+            return pkg;
+        }
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../.worktool-packages/official");
+        let name = format!("{id}-{}.wtplugin", pkg.manifest.version);
+        let raw = fs::read(dir.join(name)).expect("expected built official worker plugin");
+        Arc::new(unpack(&raw, true).unwrap())
+    }
+
     #[test]
     fn bundled_platform_workers_launch_and_respond_from_their_package() {
         tauri::async_runtime::block_on(async {
             let directory = tempfile::tempdir().unwrap();
             let registry = Registry::open(directory.path()).unwrap();
             let workers = crate::worker::Workers::new(directory.path().into());
-            let authenticator = &registry.official["authenticator"];
+            let authenticator = load_worker_pkg(&registry, "authenticator");
             let snapshot = workers
-                .execute(authenticator, "snapshot", json!({}))
+                .execute(&authenticator, "snapshot", json!({}))
                 .await
                 .unwrap();
             assert_eq!(snapshot["accounts"], json!([]));
-            let question = &registry.official["question-lookup"];
+            let question = load_worker_pkg(&registry, "question-lookup");
             let rejected = workers
                 .execute(
-                    question,
+                    &question,
                     "question_query",
                     json!({ "questionId": "test", "environment": "production" }),
                 )
@@ -1090,7 +1425,7 @@ mod packaged_workers {
             assert!(rejected.contains("question_id 必须是数字"));
             workers.stop("question-lookup").await;
             let snapshot = workers
-                .execute(authenticator, "snapshot", json!({}))
+                .execute(&authenticator, "snapshot", json!({}))
                 .await
                 .unwrap();
             assert_eq!(snapshot["accounts"], json!([]));

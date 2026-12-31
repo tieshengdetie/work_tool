@@ -15,6 +15,8 @@ const sources = official
   : [resolve(selection)]
 
 const officialFiles = []
+const catalogPlugins = []
+const baseUrl = (process.env.WORKTOOL_PLUGIN_BASE_URL || 'https://github.com/tieshengdetie/work_tool/releases/download/plugins-latest').replace(/\/+$/, '')
 for (const source of sources) {
   const manifest = await readFile(resolve(source, 'manifest.json'), 'utf8').then(JSON.parse).catch(error => {
     if (official && error.code === 'ENOENT') return null
@@ -63,7 +65,26 @@ for (const source of sources) {
     envelope.signature = sign(null, Buffer.from(signed), key).toString('base64')
   }
   await writeFile(destination, JSON.stringify(envelope))
-  if (official) officialFiles.push(basename(destination))
+  if (official) {
+    officialFiles.push(basename(destination))
+    const rawPkg = Buffer.from(JSON.stringify(envelope))
+    const target = manifest.worker?.target || 'any'
+    const assetName = target === 'any'
+      ? `${manifest.id}-${manifest.version}.wtplugin`
+      : `${manifest.id}-${manifest.version}-${target}.wtplugin`
+    catalogPlugins.push({
+      id: manifest.id,
+      manifest,
+      icon: `data:image/png;base64,${assets[manifest.icon].toString('base64')}`,
+      fileName: basename(destination),
+      assetName,
+      url: `${baseUrl}/${assetName}`,
+      sha256: createHash('sha256').update(rawPkg).digest('hex'),
+      size: rawPkg.length,
+      target,
+      signed: Boolean(envelope.signature),
+    })
+  }
   console.log(destination)
 }
 
@@ -75,6 +96,12 @@ if (official) {
     throw error
   })
   await writeFile(index, officialFiles.sort().join('\n') + '\n')
+  const catalog = {
+    schema: 1,
+    updatedAt: new Date().toISOString(),
+    plugins: catalogPlugins.sort((a, b) => a.id.localeCompare(b.id) || a.target.localeCompare(b.target)),
+  }
+  await writeFile(resolve(directory, 'catalog.json'), JSON.stringify(catalog, null, 2) + '\n')
   for (const name of previous.split(/\r?\n/)) {
     if (/^[a-zA-Z0-9][\w.+-]*\.wtplugin$/.test(name) && !officialFiles.includes(name)) {
       await rm(resolve(directory, name), { force: true })
